@@ -36,12 +36,17 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -226,6 +231,24 @@ fun LeanbackClassicPanelEpgList(
                     .onPreviewKeyEvent { handleKeyEvent(it) }
                     .fillMaxHeight()
                     .width(240.dp)
+                    // 视口底部会露出下一项的半截文字，直接裁切只剩半排笔画。
+                    // 与频道列表保持一致：56dp 底部渐隐，半露项连同列表底色柔和淡出。
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        val h = size.height
+                        if (h > 0f) {
+                            val fade = 56.dp.toPx().coerceAtMost(h)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Black,
+                                    ((h - fade) / h).coerceIn(0.001f, 0.999f) to Color.Black,
+                                    1f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    }
                     .background(MaterialTheme.colorScheme.background.copy(0.7f))
                     .focusProperties {
                         exit = {
@@ -241,8 +264,8 @@ fun LeanbackClassicPanelEpgList(
                         // 焦点在频道列表那一侧时弱化高亮，避免两处白底分不清焦点
                         isListFocusedProvider = { listHasFocus },
                         isReservedProvider = { isReservedProvider(programme) },
-                        // 各项错开启动，避免整屏文字齐步移动
-                        marqueeStartHoldMillis = 900L + index * 200L,
+                        // 滚动前的等待时间与频道列表一致（只有光标项滚动，不需要错开）
+                        marqueeStartHoldMillis = 900L,
                         onClick = {
                             onUserAction()
                             selectedIndex = index

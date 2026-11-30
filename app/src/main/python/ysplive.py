@@ -2644,7 +2644,27 @@ def _bk_url_rank (u ):
     host =(url_host (u )or '').lower ()
     backup =1 if host .startswith ('bk')else 0
     signed =1 if live_playback_host_needs_signed_headers (host )else 0
-    return (backup ,signed ,u )
+    rejected =1 if _bk_host_rejected (u )else 0
+    return (rejected ,backup ,signed ,u )
+
+# CDN 节点级拒绝记忆：同一条 playurl 在 A 节点 403、换个节点即可 200。
+# 「被拒」只说明这个节点对我们不放行，不代表频道不可用，
+# 所以记录到 host 上并在排序里靠后，下一次取址若能拿到好节点就直接可用。
+_BK_REJECTED_HOSTS ={}
+_BK_REJECTED_TTL =90.0
+def _bk_mark_host_rejected (u ):
+    host =(url_host (u )or '').lower ()
+    if host :
+        _BK_REJECTED_HOSTS [host ]=time .time ()
+def _bk_host_rejected (u ):
+    host =(url_host (u )or '').lower ()
+    ts =_BK_REJECTED_HOSTS .get (host )
+    if not ts :
+        return False
+    if time .time ()-ts >_BK_REJECTED_TTL :
+        _BK_REJECTED_HOSTS .pop (host ,None )
+        return False
+    return True
 
 # 取址诊断信息用线程局部存：全局变量会被后台刷新线程覆盖，导致
 # 「这条 URL 到底属于哪个频道」都判断不了。
@@ -2748,19 +2768,19 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family =''):
     # 排在最前面，等于每次刷新都先撞一遍死地址，白耗一轮还可能被风控记一次失败。
     urls .sort (key =_bk_url_rank )
     return urls 
-def bk_urls_direct_safe (channel_id ,live_pid ,defn ='fhd',max_try =2):
+def bk_urls_direct_safe (channel_id ,live_pid ,defn ='fhd',max_try =2 ,family =''):
     """移动端：bkliveinfo 约 1/3 概率只返回 hlsliveali/liveten 节点，
     这类节点要求 APPID/APPSIGN/APPRANDOMSTR 鉴权头；移动端没有对应的设备签名头缓存，
     /proxy.ts 转发会报 missing cached signed playback headers -> 500，
     播放器裸连这类节点又必 403 -> 频道彻底播不了。
     dtocnc 节点可裸连（实测 206），故反复换取直到拿到可裸连节点组。
     带上限避免上游持续只给鉴权节点时死循环；实在拿不到就原样返回。"""
-    urls =bk_playurls (channel_id ,live_pid ,defn )
+    urls =bk_playurls (channel_id ,live_pid ,defn ,family =family )
     for _ in range (max_try ):
         hosts =[urllib .parse .urlsplit (u ).hostname or '' for u in urls ]
         if hosts and not all (live_playback_host_needs_signed_headers (h )for h in hosts ):
             return urls
-        urls =bk_playurls (channel_id ,live_pid ,defn )
+        urls =bk_playurls (channel_id ,live_pid ,defn ,family =family )
     return urls
 def _probe_fetch (url ,via ,timeout =6.0 ,family =''):
     """按指定 TLS 栈拉一次，返回 {status,elapsed_ms,body_head}。"""
@@ -3738,65 +3758,92 @@ def wrap_bk_playlist_ts_urls (playlist :str ,base_url :str )->str :
         else :
             out .append (line )
     return '\n'.join (out )+'\n'
+def _bk_family_order ():
+    """取址/拉取用哪个出口地址族，IPv6 优先。
+
+    设备自己拿到的 IPv6 是固定地址；IPv4 往往是共享地址池，一旦被上游标记，
+    同一 CDN 节点会出现「IPv4 403 / IPv6 200」（实测：同一时刻、同一节点、
+    同一 TLS 栈，强制 IPv4 两条地址全 403，强制 IPv6 全 200）。
+    没有全局 IPv6 地址时直接走 IPv4，省掉一次必然失败的取址。
+    """
+    try :
+        with open ('/proc/net/if_inet6')as f :
+            for line in f :
+                parts =line .split ()
+                # 格式：地址 接口序号 前缀长度 作用域 标志 接口名；作用域 00 = 全局
+                if len (parts )>=6 and parts [3 ]=='00'and parts [5 ]!='lo':
+                    return ('6','4')
+    except Exception :
+        pass
+    return ('4',)
 def bk_refresh (ch ):
     # bk m3u8 URL 带 svrtime 签名，有效期极短（实测约 1-2 秒！），
     # 必须「生成后立即拉取」，绝不能缓存 URL 或在中间插入限流延迟，
     # 否则 URL 到你手里时已过期 -> 403。
     # 每轮都调 bk_playurls 拿全新地址，立刻用 curl/http.client 拉，全部地址都试。
     last_err =''
-    for attempt in range (3 ):
-        try :
-            urls =bk_urls_direct_safe (ch .sid ,ch .pid ,ch .defn )
-        except Exception as e :
-            last_err ='playurls: %s'%e 
-            continue
-        if not urls :
-            continue
-        with ch .lock :
-            ch .bk_urls =urls 
-            ch .bk_urls_time =time .time ()
-        # 记录本轮是否「所有地址都被上游明确拒绝」：是则说明重取新地址也没用，
-        # 直接结束，不再走后面的轮次——省下请求，也避免持续提醒对方。
-        rejected_all =True 
-        for u in urls :
-            # 立即拉取，不插入任何等待。Android 上 _http_fetch_text 内部走系统
-            # HTTP 栈（OkHttp），桌面无桥时才回落 curl/http.client。
-            pl =None
-            rejected =False 
+    # 出口地址族顺序：IPv6 优先。设备自身拿到的 IPv6 是固定地址；宽带 IPv4 多为
+    # 运营商 CGNAT 共享地址，被上游标记后同一节点会出现「IPv4 403 / IPv6 200」
+    # （已实测：同一时刻、同一节点、同一 TLS 栈，强制 IPv4 两条地址全 403，
+    # 强制 IPv6 全 200）。取址与拉取必须同族，签权绑定在取址源地址族上。
+    for fam in _bk_family_order ():
+        for attempt in range (2 ):
             try :
-                # 拉取沿用取址时用的地址族：上游把签权绑在取址源族上，错配必 403。
-                pl ,_ =_http_fetch_text (u ,{'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'},8 ,family =_BK_SIGN_FAMILY [0 ])
+                urls =bk_urls_direct_safe (ch .sid ,ch .pid ,ch .defn ,family =fam )
             except Exception as e :
-                err_txt =str (e )
-                # 401/403/451 是上游明确拒绝，重试同一频道只会重复被拒；
-                # 超时、连接中断这类网络故障则保留原有的多轮重试。
-                rejected =('HTTP 403'in err_txt or 'HTTP 401'in err_txt or 'HTTP 451'in err_txt )
-                last_err ='fetch: %s'%err_txt [:50 ]
-                # 播放地址有效期只有约 10 秒，打印地址年龄便于判断是不是"取址太慢导致过期"
-                _sv =query_param (u ,'svrtime')
-                if _sv :
-                    try :
-                        _age =time .time ()-float (_sv )
-                        if _age >5.0 :
-                            log (f'[{ch .slug }] 播放地址已存在 {_age :.1f}s（CDN 容忍约 10s）',min_interval =15.0 )
-                    except (TypeError ,ValueError ):
-                        pass 
-                pl =None
-            if not pl or '#EXTM3U'not in pl :
-                if not rejected :
-                    rejected_all =False 
-                continue 
-            if MOBILE_BK_PRIMARY :
-                pl =wrap_bk_playlist_ts_urls (pl ,u )
+                last_err ='playurls[IPv%s]: %s'%(fam ,e )
+                break
+            if not urls :
+                last_err ='playurls[IPv%s]: empty'%fam
+                break
             with ch .lock :
-                ch .bk_playlist =pl 
-                ch .last_error =''
-            return True 
-        if urls and rejected_all :
-            log (f'[{ch .slug }] 播放列表被上游明确拒绝，跳过本轮重试',min_interval =10.0 )
-            break 
+                ch .bk_urls =urls
+                ch .bk_urls_time =time .time ()
+            # 记录本轮是否「所有地址都被上游明确拒绝」：全是拒绝说明这个出口不行，
+            # 换地址族还有机会，原地重取同族地址只会重复被拒。
+            rejected_all =True
+            for u in urls :
+                # 立即拉取，不插入任何等待。Android 上 _http_fetch_text 内部走系统
+                # HTTP 栈（OkHttp），桌面无桥时才回落 curl/http.client。
+                pl =None
+                rejected =False
+                try :
+                    # 拉取沿用取址时用的地址族：上游把签权绑在取址源族上，错配必 403。
+                    pl ,_ =_http_fetch_text (u ,{'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'},8 ,family =_BK_SIGN_FAMILY [0 ])
+                except Exception as e :
+                    err_txt =str (e )
+                    # 401/403/451 是上游明确拒绝，重试同一频道只会重复被拒；
+                    # 超时、连接中断这类网络故障则保留原有的多轮重试。
+                    rejected =('HTTP 403'in err_txt or 'HTTP 401'in err_txt or 'HTTP 451'in err_txt )
+                    last_err ='fetch: %s'%err_txt [:50 ]
+                    # 播放地址有效期只有约 10 秒，打印地址年龄便于判断是不是"取址太慢导致过期"
+                    _sv =query_param (u ,'svrtime')
+                    if _sv :
+                        try :
+                            _age =time .time ()-float (_sv )
+                            if _age >5.0 :
+                                log (f'[{ch .slug }] 播放地址已存在 {_age :.1f}s（CDN 容忍约 10s）',min_interval =15.0 )
+                        except (TypeError ,ValueError ):
+                            pass
+                    pl =None
+                if not pl or '#EXTM3U'not in pl :
+                    if not rejected :
+                        rejected_all =False
+                    continue
+                if MOBILE_BK_PRIMARY :
+                    pl =wrap_bk_playlist_ts_urls (pl ,u )
+                with ch .lock :
+                    ch .bk_playlist =pl
+                    ch .last_error =''
+                return True
+            if urls and rejected_all :
+                for u in urls :
+                    _bk_mark_host_rejected (u )
+                log (f'[{ch .slug }] IPv{fam} 出口的播放列表被上游拒绝，换地址族重试',min_interval =30.0 )
+                break
+            # 非拒绝类失败（超时/断流）：同族再取一次新地址重试
     ch .bk_urls =[]
-    ch .bk_urls_time =0 
+    ch .bk_urls_time =0
     raise RuntimeError (last_err [:120 ]or 'bk playlist failed')
 def refresh_once (ch ,is_foreground :bool =False ,jce_only :bool =False ):
     try :
