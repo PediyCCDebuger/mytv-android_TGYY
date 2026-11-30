@@ -268,6 +268,8 @@ fun LeanbackClassicPanelIptvList(
                 channelNoProvider = { channelNoProvider(iptv) },
                 epgProgrammeCurrentProvider = { epgListProvider().currentProgrammes(iptv) },
                 isSelectedProvider = { index == selectedIndex },
+                // 焦点在节目单那一侧时，这里的高亮要弱化，避免两处白底分不清焦点在哪
+                isListFocusedProvider = { listHasFocus },
                 showProgrammeProgressProvider = showProgrammeProgressProvider,
                 // 鼠标点击选台：先落光标再切台，键盘与鼠标共用同一套选中状态
                 onClick = {
@@ -287,12 +289,14 @@ private fun LeanbackClassicPanelIptvItem(
     channelNoProvider: () -> Int = { 0 },
     epgProgrammeCurrentProvider: () -> EpgProgrammeCurrent? = { null },
     isSelectedProvider: () -> Boolean = { false },
+    isListFocusedProvider: () -> Boolean = { true },
     showProgrammeProgressProvider: () -> Boolean = { false },
     onClick: () -> Unit = {},
 ) {
     val iptv = iptvProvider()
     val channelNo = channelNoProvider()
     val isSelected = isSelectedProvider()
+    val listFocused = isListFocusedProvider()
     // 点击回调随重组变化（索引会变），用最新引用，避免手势协程里拿到旧闭包
     val currentOnClick by rememberUpdatedState(onClick)
     // 用“分钟桶”作为记忆键：避免每次重组都扫描 EPG（解决打开/滚动卡顿），
@@ -302,8 +306,13 @@ private fun LeanbackClassicPanelIptvItem(
         epgProgrammeCurrentProvider()?.now
     }
 
+    // 选中项在「本列表没有焦点」时只保留一层淡底，白底实心留给当前真正操作的一侧
+    val selectedContainerColor = if (isSelected && !listFocused)
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f)
+    else MaterialTheme.colorScheme.onBackground
+
     CompositionLocalProvider(
-        LocalContentColor provides if (isSelected) MaterialTheme.colorScheme.background
+        LocalContentColor provides if (isSelected && listFocused) MaterialTheme.colorScheme.background
         else MaterialTheme.colorScheme.onBackground
     ) {
         Box(
@@ -332,8 +341,8 @@ private fun LeanbackClassicPanelIptvItem(
                     // 列表项不再自己持有焦点：光标由容器统一维护，避免自动滚动
                     .focusProperties { canFocus = false },
                 colors = ListItemDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.onBackground,
-                    selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                    focusedContainerColor = selectedContainerColor,
+                    selectedContainerColor = selectedContainerColor,
                 ),
                 selected = isSelected,
                 // 点击由外层 pointerInput 在 Initial 阶段接管，这里保持空实现，避免一次点击走两条路径

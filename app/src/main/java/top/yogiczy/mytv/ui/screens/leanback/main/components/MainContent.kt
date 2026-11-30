@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.data.entities.EpgList
+import top.yogiczy.mytv.data.entities.EpgReservation
 import top.yogiczy.mytv.data.entities.EpgList.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
@@ -44,9 +45,14 @@ import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.update.LeanbackUpdateScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
+import top.yogiczy.mytv.ui.utils.CatchupSupport
+import top.yogiczy.mytv.ui.utils.ReservationStore
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.handleLeanbackDragGestures
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun LeanbackMainContent(
@@ -84,6 +90,30 @@ fun LeanbackMainContent(
             }
         }
     )
+
+    // 预约记录与「哪些频道支持回看」都依赖本机网关/本地存储，启动时先载入
+    LaunchedEffect(Unit) {
+        ReservationStore.load()
+        CatchupSupport.ensureLoaded()
+    }
+
+    // 预约到点自动切台（15 秒粒度，足够贴住节目开始时间）
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            ReservationStore.pruneExpired(now)
+
+            val due = ReservationStore.list.firstOrNull { now >= it.startAt && now < it.endAt }
+            if (due != null) {
+                ReservationStore.remove(due)
+                iptvGroupList.iptvList.firstOrNull { it.channelName == due.channelName }?.let {
+                    mainContentState.changeCurrentIptv(it)
+                    LeanbackToastState.I.showToast("预约节目开始：${due.title}")
+                }
+            }
+            delay(15_000)
+        }
+    }
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -268,6 +298,54 @@ fun LeanbackMainContent(
                     iptvFavoriteListVisibleProvider = { settingsViewModel.iptvChannelFavoriteListVisible },
                     onIptvFavoriteListVisibleChange = {
                         settingsViewModel.iptvChannelFavoriteListVisible = it
+                    },
+                    onProgrammeSelected = { iptv, programme ->
+                        val now = System.currentTimeMillis()
+                        when {
+                            // 未开播：预约 / 取消预约
+                            now < programme.startAt -> {
+                                val added = ReservationStore.toggle(
+                                    EpgReservation(
+                                        channelName = iptv.channelName,
+                                        title = programme.title,
+                                        startAt = programme.startAt,
+                                        endAt = programme.endAt,
+                                    )
+                                )
+                                val time = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                                    .format(Date(programme.startAt))
+                                LeanbackToastState.I.showToast(
+                                    if (added) "已预约：${programme.title}（$time）"
+                                    else "已取消预约：${programme.title}"
+                                )
+                                mainContentState.isPanelVisible = false
+                            }
+                            // 已播完：回看（先探一次上游是否真能给出该时段的流）
+                            now >= programme.endAt -> {
+                                mainContentState.isPanelVisible = false
+                                coroutineScope.launch {
+                                    CatchupSupport.ensureLoaded()
+                                    val usable = CatchupSupport.isSupported(iptv) &&
+                                            CatchupSupport.probe(
+                                                iptv,
+                                                programme.startAt,
+                                                programme.endAt,
+                                            )
+                                    if (usable) {
+                                        mainContentState.playCatchup(
+                                            iptv,
+                                            programme.startAt,
+                                            programme.endAt,
+                                        )
+                                        LeanbackToastState.I.showToast("回看：${programme.title}")
+                                    } else {
+                                        LeanbackToastState.I.showToast("当前源暂不支持回看")
+                                    }
+                                }
+                            }
+                            // 正在播出：切台
+                            else -> mainContentState.changeCurrentIptv(iptv)
+                        }
                     },
                     onClose = { mainContentState.isPanelVisible = false },
                     iptvFavoriteEnableProvider = { settingsViewModel.iptvChannelFavoriteEnable }

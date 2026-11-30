@@ -20,6 +20,9 @@ import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.utils.Loggable
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.max
 
 @Stable
@@ -149,6 +152,36 @@ class LeanbackMainContentState(
 
     fun changeCurrentIptvToNext() {
         changeCurrentIptv(getNextIptv())
+    }
+
+    /**
+     * 回看某个已播完的节目：在直播地址上追加时移参数，由本机网关裁出对应时段的流。
+     * 失败时由播放器的错误回调退回直播地址，不会卡死。
+     */
+    fun playCatchup(iptv: Iptv, startAt: Long, endAt: Long) {
+        _isPanelVisible = false
+
+        if (iptv.urlList.isEmpty()) {
+            log.w("频道 ${iptv.name} 没有可用的播放地址，无法回看")
+            return
+        }
+
+        _currentIptv = iptv
+        SP.iptvLastIptvIdx = iptvGroupList.iptvIdx(_currentIptv)
+        _currentIptvUrlIdx = max(0, _currentIptv.urlList.indexOfFirst {
+            SP.iptvPlayableHostList.contains(getUrlHost(it))
+        })
+        _isTempPanelVisible = true
+
+        val formatter = SimpleDateFormat("yyyyMMddHHmmss", Locale.CHINA)
+        val base = iptv.urlList[_currentIptvUrlIdx]
+        val separator = if (base.contains("?")) "&" else "?"
+        val url = base + separator +
+                "playseek=" + formatter.format(Date(startAt)) +
+                "-" + formatter.format(Date(endAt))
+
+        log.d("回看${iptv.name}: $url")
+        videoPlayerState.prepare(url)
     }
 }
 

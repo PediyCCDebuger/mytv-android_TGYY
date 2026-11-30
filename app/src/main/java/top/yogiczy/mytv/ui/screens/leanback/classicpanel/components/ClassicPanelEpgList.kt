@@ -1,7 +1,13 @@
 package top.yogiczy.mytv.ui.screens.leanback.classicpanel.components
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -19,18 +26,27 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -40,7 +56,8 @@ import androidx.tv.foundation.lazy.list.TvLazyListState
 import androidx.tv.foundation.lazy.list.items
 import androidx.tv.foundation.lazy.list.itemsIndexed
 import androidx.tv.material3.ListItemDefaults
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.entities.Epg
 import top.yogiczy.mytv.data.entities.EpgProgramme
 import top.yogiczy.mytv.data.entities.EpgProgramme.Companion.isLive
@@ -51,12 +68,21 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.max
 
+/**
+ * 节目单面板。
+ *
+ * 交互与频道列表保持一致：焦点固定在列表容器上，屏内上下移动只移动光标，
+ * 越界才整页刷新；确认键对光标所在节目执行操作（直播 / 回看 / 预约）。
+ */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalTvFoundationApi::class)
 @Composable
 fun LeanbackClassicPanelEpgList(
     modifier: Modifier = Modifier,
     epgProvider: () -> Epg? = { Epg() },
     exitFocusRequesterProvider: () -> FocusRequester = { FocusRequester.Default },
+    onProgrammeAction: (EpgProgramme) -> Unit = {},
+    isReservedProvider: (EpgProgramme) -> Boolean = { false },
+    onExitLeft: () -> Unit = {},
     onUserAction: () -> Unit = {},
 ) {
     val dateFormat = SimpleDateFormat("E MM-dd", Locale.getDefault())
@@ -66,35 +92,138 @@ fun LeanbackClassicPanelEpgList(
         val programmesGroup = remember(epg) {
             epg.programmes.groupBy { dateFormat.format(it.startAt) }
         }
-        var currentDay by remember(programmesGroup) { mutableStateOf(dateFormat.format(System.currentTimeMillis())) }
+        var currentDay by remember(programmesGroup) {
+            mutableStateOf(dateFormat.format(System.currentTimeMillis()))
+        }
         val programmes = remember(currentDay, programmesGroup) {
             programmesGroup.getOrElse(currentDay) { emptyList() }
         }
 
-        val programmesListState = remember(programmes) {
-            TvLazyListState(max(0, programmes.indexOfFirst { it.isLive() } - 2))
+        val initialIndex = remember(programmes) {
+            max(0, programmes.indexOfFirst { it.isLive() })
         }
+        val listState = remember(programmes) {
+            TvLazyListState(max(0, initialIndex - 2))
+        }
+        var selectedIndex by remember(programmes) { mutableIntStateOf(initialIndex) }
+
         val daysListState = remember(programmesGroup) {
             TvLazyListState(max(0, programmesGroup.keys.indexOf(currentDay) - 2))
         }
 
-        LaunchedEffect(programmesListState) {
-            snapshotFlow { programmesListState.isScrollInProgress }
-                .distinctUntilChanged()
-                .collect { _ -> onUserAction() }
+        val listFocusRequester = remember { FocusRequester() }
+        val coroutineScope = rememberCoroutineScope()
+        var listHasFocus by remember { mutableStateOf(false) }
+
+        // 面板刚显示时焦点节点可能还没挂到窗口上，重试到真正拿到焦点为止
+        LaunchedEffect(Unit) {
+            repeat(40) {
+                if (listHasFocus) return@LaunchedEffect
+                runCatching { listFocusRequester.requestFocus() }
+                delay(50)
+            }
         }
-        LaunchedEffect(daysListState) {
-            snapshotFlow { daysListState.isScrollInProgress }
-                .distinctUntilChanged()
-                .collect { _ -> onUserAction() }
+
+        fun fullyVisibleRange(): IntRange? {
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo
+            if (visible.isEmpty()) return null
+
+            var first = -1
+            var last = -1
+            for (item in visible) {
+                val fullyVisible = item.offset >= info.viewportStartOffset &&
+                        item.offset + item.size <= info.viewportEndOffset
+                if (fullyVisible) {
+                    if (first < 0) first = item.index
+                    last = item.index
+                }
+            }
+            return if (first >= 0 && last >= first) first..last else null
+        }
+
+        /**
+         * 上下键移动光标：屏内只移光标，越界整页刷新（下移落最前、上移落最后）
+         */
+        fun moveCursor(delta: Int) {
+            if (programmes.isEmpty()) return
+
+            val target = selectedIndex + delta
+            if (target !in programmes.indices) return
+
+            val range = fullyVisibleRange()
+            if (range == null || target in range) {
+                selectedIndex = target
+                return
+            }
+
+            val pageSize = max(1, range.last - range.first + 2)
+            if (programmes.size <= pageSize) {
+                selectedIndex = target
+                return
+            }
+
+            val newFirst = (if (delta > 0) target else target - pageSize + 1)
+                .coerceIn(0, max(0, programmes.size - pageSize))
+
+            selectedIndex = target
+            coroutineScope.launch { listState.scrollToItem(newFirst) }
+        }
+
+        fun handleKeyEvent(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+            val native = event.nativeKeyEvent
+
+            return when (native.keyCode) {
+                AndroidKeyEvent.KEYCODE_DPAD_UP,
+                AndroidKeyEvent.KEYCODE_CHANNEL_UP -> {
+                    if (event.type == KeyEventType.KeyDown) {
+                        onUserAction()
+                        moveCursor(-1)
+                    }
+                    true
+                }
+
+                AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+                AndroidKeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    if (event.type == KeyEventType.KeyDown) {
+                        onUserAction()
+                        moveCursor(1)
+                    }
+                    true
+                }
+
+                AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                AndroidKeyEvent.KEYCODE_ENTER,
+                AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (native.action == AndroidKeyEvent.ACTION_UP) {
+                        onUserAction()
+                        programmes.getOrNull(selectedIndex)?.let(onProgrammeAction)
+                    }
+                    true
+                }
+
+                AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (event.type == KeyEventType.KeyDown) {
+                        onUserAction()
+                        onExitLeft()
+                    }
+                    true
+                }
+
+                else -> false
+            }
         }
 
         Row {
             TvLazyColumn(
-                state = programmesListState,
+                state = listState,
                 contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = modifier
+                    .focusRequester(listFocusRequester)
+                    .onFocusChanged { listHasFocus = it.isFocused }
+                    .focusable()
+                    .onPreviewKeyEvent { handleKeyEvent(it) }
                     .fillMaxHeight()
                     .width(240.dp)
                     .background(MaterialTheme.colorScheme.background.copy(0.7f))
@@ -107,9 +236,18 @@ fun LeanbackClassicPanelEpgList(
             ) {
                 itemsIndexed(programmes) { index, programme ->
                     LeanbackClassicPanelEpgItem(
-                        epgProgrammeProvider = { programme },
-                        // 各项错开启动时间，避免整屏文字同时起步看着像整块在动
+                        programmeProvider = { programme },
+                        isSelectedProvider = { index == selectedIndex },
+                        // 焦点在频道列表那一侧时弱化高亮，避免两处白底分不清焦点
+                        isListFocusedProvider = { listHasFocus },
+                        isReservedProvider = { isReservedProvider(programme) },
+                        // 各项错开启动，避免整屏文字齐步移动
                         marqueeStartHoldMillis = 900L + index * 200L,
+                        onClick = {
+                            onUserAction()
+                            selectedIndex = index
+                            onProgrammeAction(programme)
+                        },
                     )
                 }
             }
@@ -141,63 +279,88 @@ fun LeanbackClassicPanelEpgList(
 @Composable
 private fun LeanbackClassicPanelEpgItem(
     modifier: Modifier = Modifier,
-    epgProgrammeProvider: () -> EpgProgramme = { EpgProgramme() },
+    programmeProvider: () -> EpgProgramme = { EpgProgramme() },
+    isSelectedProvider: () -> Boolean = { false },
+    isListFocusedProvider: () -> Boolean = { true },
+    isReservedProvider: () -> Boolean = { false },
     marqueeStartHoldMillis: Long = 900L,
+    onClick: () -> Unit = {},
 ) {
-    val programme = epgProgrammeProvider()
+    val programme = programmeProvider()
+    val isSelected = isSelectedProvider()
+    val listFocused = isListFocusedProvider()
+    val isReserved = isReservedProvider()
+    val isLive = programme.isLive()
     val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+    // 点击回调随重组变化（索引会变），用最新引用，避免手势协程里拿到旧闭包
+    val currentOnClick by rememberUpdatedState(onClick)
 
-    val focusRequester = remember { FocusRequester() }
-    var isFocused by remember { mutableStateOf(false) }
+    val selectedContainerColor = if (isSelected && !listFocused)
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f)
+    else MaterialTheme.colorScheme.onBackground
 
     CompositionLocalProvider(
-        LocalContentColor provides if (isFocused) MaterialTheme.colorScheme.background
+        LocalContentColor provides if (isSelected && listFocused) MaterialTheme.colorScheme.background
         else MaterialTheme.colorScheme.onBackground
     ) {
-        androidx.tv.material3.ListItem(
-            modifier = modifier
-                .focusRequester(focusRequester)
-                .onFocusChanged {
-                    isFocused = it.isFocused || it.hasFocus
-                }
-                .handleLeanbackKeyEvents(
-                    onSelect = {
-                        focusRequester.requestFocus()
-                    },
-                ),
-            colors = ListItemDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.onBackground,
-                selectedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-                    alpha = 0.5f
-                ),
-            ),
-            selected = programme.isLive(),
-            onClick = { },
-            headlineContent = {
-                // 节目名放不下时横向循环滚动；滚到末尾会停留，
-                // 此时最后几个字完整可见（滚动距离按文本实际宽度算，末尾对齐容器右缘）。
-                // 这里不按聚焦判断：面板是只读展示，焦点始终留在左侧频道列表，项拿不到焦点。
-                LeanbackMarqueeText(
-                    text = programme.title,
-                    startHoldMillis = marqueeStartHoldMillis,
-                    modifier = Modifier.fillMaxWidth(),
+        Box(
+            modifier = Modifier
+                .clip(ListItemDefaults.shape().shape)
+                // 正在播出的节目给一层浅底，便于和普通条目区分（光标选中时用白底）
+                .background(
+                    if (!isSelected && isLive) MaterialTheme.colorScheme.surfaceVariant.copy(0.45f)
+                    else Color.Transparent
                 )
-            },
-            overlineContent = {
-                val start = timeFormat.format(programme.startAt)
-                val end = timeFormat.format(programme.endAt)
-                Text(
-                    text = "$start  ~ $end",
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.alpha(0.8f),
-                )
-            },
-            trailingContent = {
-                if (programme.isLive()) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "playing")
-                }
-            },
-        )
+                // 点击由这一层统一接管：Initial 阶段拿事件，不受列表项 canFocus=false 影响
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                        if (up != null) {
+                            up.consume()
+                            currentOnClick()
+                        }
+                    }
+                },
+        ) {
+            androidx.tv.material3.ListItem(
+                modifier = modifier
+                    // 光标由容器统一维护，列表项不再自己持有焦点
+                    .focusProperties { canFocus = false },
+                colors = ListItemDefaults.colors(
+                    focusedContainerColor = selectedContainerColor,
+                    selectedContainerColor = selectedContainerColor,
+                ),
+                selected = isSelected,
+                onClick = { },
+                headlineContent = {
+                    LeanbackMarqueeText(
+                        text = programme.title,
+                        enabled = isSelected,
+                        startHoldMillis = marqueeStartHoldMillis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                overlineContent = {
+                    val start = timeFormat.format(programme.startAt)
+                    val end = timeFormat.format(programme.endAt)
+                    Text(
+                        text = "$start  ~  $end",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.alpha(0.8f),
+                    )
+                },
+                trailingContent = {
+                    when {
+                        isReserved -> Icon(Icons.Default.Notifications, contentDescription = "已预约")
+                        isLive -> Icon(Icons.Default.PlayArrow, contentDescription = "playing")
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -217,7 +380,9 @@ private fun LeanbackClassicPanelEpgDayItem(
         dateFormat.format(System.currentTimeMillis() + 48 * 3600 * 1000)
 
     val focusRequester = remember { FocusRequester() }
-    val isSelected by remember(currentDayProvider()) { derivedStateOf { day == currentDayProvider() } }
+    val isSelected by remember(currentDayProvider()) {
+        derivedStateOf { day == currentDayProvider() }
+    }
     var isFocused by remember { mutableStateOf(false) }
 
     CompositionLocalProvider(

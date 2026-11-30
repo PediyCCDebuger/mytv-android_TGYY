@@ -51,6 +51,7 @@ import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackVisible
 import top.yogiczy.mytv.ui.screens.leanback.panel.PanelAutoCloseState
 import top.yogiczy.mytv.ui.screens.leanback.panel.rememberPanelAutoCloseState
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.utils.ReservationStore
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import kotlin.math.max
 
@@ -67,6 +68,7 @@ fun LeanbackClassicPanelScreen(
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
     onIptvSelected: (Iptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
     onClose: () -> Unit = {},
     autoCloseState: PanelAutoCloseState = rememberPanelAutoCloseState(
         timeout = Constants.UI_SCREEN_AUTO_CLOSE_DELAY,
@@ -92,6 +94,7 @@ fun LeanbackClassicPanelScreen(
             iptvFavoriteListVisibleProvider = iptvFavoriteListVisibleProvider,
             onIptvFavoriteListVisibleChange = onIptvFavoriteListVisibleChange,
             onIptvFavoriteToggle = onIptvFavoriteToggle,
+            onProgrammeSelected = onProgrammeSelected,
             onUserAction = { autoCloseState.active() },
         )
     }
@@ -149,6 +152,7 @@ private fun LeanbackClassicPanelScreenContent(
     iptvFavoriteListVisibleProvider: () -> Boolean = { false },
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
     onUserAction: () -> Unit = {},
 ) {
     val iptvGroupList = iptvGroupListProvider()
@@ -238,6 +242,17 @@ private fun LeanbackClassicPanelScreenContent(
             LeanbackClassicPanelEpgList(
                 epgProvider = { epgListProvider().firstOrNull { it.channel == focusedIptv.channelName } },
                 exitFocusRequesterProvider = { focusedIptvFocusRequester },
+                onProgrammeAction = { programme ->
+                    onProgrammeSelected(focusedIptv, programme)
+                },
+                isReservedProvider = { programme ->
+                    ReservationStore.isReserved(focusedIptv.channelName, programme.startAt)
+                },
+                // 左键退回频道列表：连同面板一起收起
+                onExitLeft = {
+                    epgListVisible = false
+                    runCatching { focusedIptvFocusRequester.requestFocus() }
+                },
                 onUserAction = onUserAction,
             )
         }

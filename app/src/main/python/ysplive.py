@@ -4106,6 +4106,39 @@ class Handler (BaseHTTPRequestHandler ):
             }
             self ._send (200 ,json .dumps (health_data ,ensure_ascii =False ,indent =2 ),'application/json; charset=utf-8',head_only =head_only )
             return 
+        if path =='/catchup':
+            # 客户端用来判断某频道是否支持时移回看：返回可回看频道的 slug 列表
+            self ._send (200 ,json .dumps ({'ok':True ,'channels':sorted (TIMESHIFT_SUPPORTED )},ensure_ascii =False ),'application/json; charset=utf-8',head_only =head_only )
+            return 
+        if path =='/catchup_probe':
+            # 判断某频道某时段能否真的取到回看流：上游可能受理请求却返回空地址，
+            # 所以不能只凭「频道在支持列表里」就认定可回看。
+            qs =urllib .parse .parse_qs (parts .query )
+            slug =normalize_channel (qs .get ('ch',[''])[0 ]or '')
+            ch =CHANNEL_MAP .get (ALIAS_MAP .get (slug ,slug ))
+            if not ch :
+                self ._send (404 ,'unknown channel\n',head_only =head_only )
+                return 
+            now_ts =int (time .time ())
+            try :
+                start_ts =int (qs .get ('start',[str (now_ts -3600 )])[0 ])
+                end_ts =int (qs .get ('end',[str (now_ts )])[0 ])
+            except ValueError :
+                self ._send (400 ,'bad time\n',head_only =head_only )
+                return 
+            t0 =time .time ()
+            deadline =t0 +3.0 
+            try :
+                catch_url =jce_timeshift_url (ch .pid ,ch .sid ,start_ts ,end_ts ,ch .defn ,
+                                              is_foreground =False ,cancel_check =lambda :time .time ()>deadline )
+                err =''
+            except Exception as e :
+                catch_url =''
+                err =('%s: %s'%(type (e ).__name__ ,e ))[:160 ]
+            payload ={'channel':slug ,'ok':bool (catch_url ),'error':err ,
+                      'elapsed_ms':int ((time .time ()-t0 )*1000 )}
+            self ._send (200 ,json .dumps (payload ,ensure_ascii =False )+'\n','application/json; charset=utf-8',head_only =head_only )
+            return 
         if path =='/log':
             # APP「ysp-live 日志」页轮询此接口；返回 its expected JSON shape。
             # 对设备 GUID 等敏感字段脱敏，避免日志页泄露设备身份。

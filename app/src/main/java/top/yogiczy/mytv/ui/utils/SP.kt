@@ -84,6 +84,9 @@ object SP {
         /** 节目单历史列表 */
         EPG_XML_URL_HISTORY_LIST,
 
+        /** 节目预约列表（JSON） */
+        EPG_RESERVATION_LIST,
+
         /** ==================== 界面 ==================== */
         /** 显示节目进度 */
         UI_SHOW_EPG_PROGRAMME_PROGRESS,
@@ -226,6 +229,11 @@ object SP {
     var epgXmlUrlHistoryList: Set<String>
         get() = sp.getStringSet(KEY.EPG_XML_URL_HISTORY_LIST.name, emptySet()) ?: emptySet()
         set(value) = sp.edit().putStringSet(KEY.EPG_XML_URL_HISTORY_LIST.name, value).apply()
+
+    /** 节目预约列表（JSON） */
+    var epgReservationList: String
+        get() = sp.getString(KEY.EPG_RESERVATION_LIST.name, "") ?: ""
+        set(value) = sp.edit().putString(KEY.EPG_RESERVATION_LIST.name, value).apply()
 
     /** ==================== 界面 ==================== */
     /** 显示节目进度 */
