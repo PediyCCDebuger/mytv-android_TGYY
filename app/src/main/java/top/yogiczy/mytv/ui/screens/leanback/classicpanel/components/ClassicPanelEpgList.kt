@@ -38,6 +38,7 @@ import androidx.tv.foundation.ExperimentalTvFoundationApi
 import androidx.tv.foundation.lazy.list.TvLazyColumn
 import androidx.tv.foundation.lazy.list.TvLazyListState
 import androidx.tv.foundation.lazy.list.items
+import androidx.tv.foundation.lazy.list.itemsIndexed
 import androidx.tv.material3.ListItemDefaults
 import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yogiczy.mytv.data.entities.Epg
@@ -104,9 +105,11 @@ fun LeanbackClassicPanelEpgList(
                         }
                     },
             ) {
-                items(programmes) { programme ->
+                itemsIndexed(programmes) { index, programme ->
                     LeanbackClassicPanelEpgItem(
                         epgProgrammeProvider = { programme },
+                        // 各项错开启动时间，避免整屏文字同时起步看着像整块在动
+                        marqueeStartHoldMillis = 900L + index * 200L,
                     )
                 }
             }
@@ -139,6 +142,7 @@ fun LeanbackClassicPanelEpgList(
 private fun LeanbackClassicPanelEpgItem(
     modifier: Modifier = Modifier,
     epgProgrammeProvider: () -> EpgProgramme = { EpgProgramme() },
+    marqueeStartHoldMillis: Long = 900L,
 ) {
     val programme = epgProgrammeProvider()
     val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -170,9 +174,13 @@ private fun LeanbackClassicPanelEpgItem(
             selected = programme.isLive(),
             onClick = { },
             headlineContent = {
-                Text(
+                // 节目名放不下时横向循环滚动；滚到末尾会停留，
+                // 此时最后几个字完整可见（滚动距离按文本实际宽度算，末尾对齐容器右缘）。
+                // 这里不按聚焦判断：面板是只读展示，焦点始终留在左侧频道列表，项拿不到焦点。
+                LeanbackMarqueeText(
                     text = programme.title,
-                    maxLines = if (isFocused) Int.MAX_VALUE else 1,
+                    startHoldMillis = marqueeStartHoldMillis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             overlineContent = {

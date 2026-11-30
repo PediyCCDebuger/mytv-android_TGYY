@@ -1,9 +1,7 @@
 package top.yogiczy.mytv.ui.screens.leanback.classicpanel.components
 
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -282,7 +280,6 @@ fun LeanbackClassicPanelIptvList(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LeanbackClassicPanelIptvItem(
     modifier: Modifier = Modifier,
@@ -352,22 +349,15 @@ private fun LeanbackClassicPanelIptvItem(
                 },
                 supportingContent = {
                     // 节目单往往比列表宽度长，被截断后看不全。
-                    // 只让「当前光标所在的频道」跑马灯滚动：一次只读一条，不会满屏乱动；
-                    // 光标移上去后延时 0.8s 才开始滚，快速上下划过时不会闪动。
-                    Text(
+                    // 只让「当前光标所在的频道」滚动：一次只读一条，不会满屏乱动；
+                    // 滚到末尾会停留一会儿，此时最后几个字完整可见。
+                    LeanbackMarqueeText(
                         text = currentProgramme?.title ?: "无节目",
                         style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        enabled = isSelected,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .alpha(0.8f)
-                            .basicMarquee(
-                                iterations = if (isSelected) Int.MAX_VALUE else 0,
-                                velocity = 50.dp,
-                                initialDelayMillis = 800,
-                                delayMillis = 1200,
-                            ),
+                            .alpha(0.8f),
                     )
                 },
             )
