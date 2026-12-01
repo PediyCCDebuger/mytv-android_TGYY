@@ -270,9 +270,27 @@ def log (msg ,min_interval =0.0 ):
     print (line ,flush =True )
 
 # 日志落盘：出问题时（尤其是"开机后卫视全挂"这类瞬时故障）事后能回查时间线，
-# 不再依赖用户复述。文件在应用私有目录，512KB 轮转一份，读写失败自动降级为仅内存。
+# 不再依赖用户复述。文件在应用私有目录，只保留**一个** gwlog.txt：
+# 超过 384KB 时在文件内部裁剪，只留最近约 96KB 重写回去，
+# 不另开 gwlog.txt.1/.2，避免日志文件越攒越多占空间。
 _LOG_FILE_PATH =['']
 _LOG_FILE_LINES =[0]
+def _log_rotate (path ):
+    """文件内裁剪：保留尾部约 96KB 覆盖写回，始终只有一个日志文件。"""
+    keep =96 *1024 
+    with open (path ,'rb')as f :
+        f .seek (0 ,2 )
+        size =f .tell ()
+        f .seek (max (0 ,size -keep ))
+        tail =f .read ()
+    # 丢掉被切断的半行（也从字节边界丢掉了半个多字节字符）
+    nl =tail .find (b'\n')
+    if nl >0 :
+        tail =tail [nl +1 :]
+    head =('[%s] [系统] 日志超过 384KB，已裁剪，仅保留最近约 %dKB\n'%(time .strftime ('%H:%M:%S'),keep //1024 )).encode ('utf-8')
+    with open (path ,'wb')as f :
+        f .write (head )
+        f .write (tail )
 def _log_persist (line ):
     path =_LOG_FILE_PATH [0 ]
     if not path :
@@ -281,9 +299,9 @@ def _log_persist (line ):
         with open (path ,'a',encoding ='utf-8')as f :
             f .write (line +'\n')
         _LOG_FILE_LINES [0 ]+=1 
-        if _LOG_FILE_LINES [0 ]%200 ==0 and os .path .getsize (path )>512 *1024 :
+        if _LOG_FILE_LINES [0 ]%200 ==0 and os .path .getsize (path )>384 *1024 :
             try :
-                os .replace (path ,path +'.1')
+                _log_rotate (path )
             except OSError :
                 pass 
     except Exception :
@@ -3799,9 +3817,11 @@ def _bk_family_order ():
 # 频道级 403 退避：播放列表被上游拒绝后，按次数逐级拉长重试间隔。
 # 播放器每秒轮询会把「取址→403」放大成请求风暴（日志里能到 2~4 请求/秒），
 # 既拿不到列表，又可能延长上游的限制窗口，所以这里直接挡住重复取址。
+# 间隔刻意取短：实测拒绝窗口常常只有几十秒，退避到 5 分钟会让用户以为频道坏了；
+# 12/25/45/90 秒既挡住风暴，又能在窗口过去后很快自动恢复。
 _BK_403_UNTIL ={}
 _BK_403_COUNT ={}
-_BK_403_BACKOFF =(30.0 ,60.0 ,120.0 ,300.0 )
+_BK_403_BACKOFF =(12.0 ,25.0 ,45.0 ,90.0 )
 def bk_refresh (ch ):
     # bk m3u8 URL 带 svrtime 签名，有效期极短（实测约 1-2 秒！），
     # 必须「生成后立即拉取」，绝不能缓存 URL 或在中间插入限流延迟，
@@ -3839,14 +3859,24 @@ def bk_refresh (ch ):
                 pl =None
                 rejected =False
                 try :
-                    # 拉取沿用取址时用的地址族：上游把签权绑在取址源族上，错配必 403。
-                    pl ,_ =_http_fetch_text (u ,{'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'},8 ,family =_BK_SIGN_FAMILY [0 ])
+                    # 拉取必须用**本次取址真正用的族**（fam）。以前这里读全局
+                    # _BK_SIGN_FAMILY，一旦它停留在上一族的取值，就会出现
+                    # 「取址 IPv6、拉取 IPv4」的错配，而错配必 403。
+                    pl ,_ =_http_fetch_text (u ,{'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'},8 ,family =fam )
                 except Exception as e :
                     err_txt =str (e )
                     # 401/403/451 是上游明确拒绝，重试同一频道只会重复被拒；
                     # 超时、连接中断这类网络故障则保留原有的多轮重试。
-                    rejected =('HTTP 403'in err_txt or 'HTTP 401'in err_txt or 'HTTP 451'in err_txt )
-                    last_err ='fetch: %s'%err_txt [:50 ]
+                    # 注意：HTTPError 的字符串是 "HTTP Error 403: Forbidden"，
+                    # 旧代码判 'HTTP 403' 永远匹配不上，导致「明确拒绝」这条分支
+                    # 从未生效（不换族、不退避、不记录），失败后靠后台循环每 5 秒
+                    # 重撞一次，形成请求风暴。这里按状态码判定，并兼容旧文案。
+                    _code =int (getattr (e ,'code',0 )or 0 )
+                    rejected =( _code in (401 ,403 ,451 )
+                        or 'HTTP 403'in err_txt or 'HTTP Error 403'in err_txt 
+                        or 'HTTP 401'in err_txt or 'HTTP Error 401'in err_txt 
+                        or 'HTTP 451'in err_txt or 'HTTP Error 451'in err_txt )
+                    last_err ='fetch: HTTP %d'%_code if _code else 'fetch: %s'%err_txt [:50 ]
                     # 播放地址有效期只有约 10 秒，打印地址年龄便于判断是不是"取址太慢导致过期"
                     _sv =query_param (u ,'svrtime')
                     if _sv :
@@ -3868,6 +3898,9 @@ def bk_refresh (ch ):
                     ch .last_error =''
                 _BK_403_UNTIL .pop (ch .slug ,None )
                 _BK_403_COUNT .pop (ch .slug ,None )
+                # 成功也记一行：否则日志里只有 403，看不出"什么时候恢复的"，
+                # 也没法和失败时间点对齐判断窗口长度。
+                log (f'[{ch .slug }] 1080p 播放列表就绪 (IPv{fam}, {len (pl )}B)',min_interval =5.0 )
                 return True
             if urls and rejected_all :
                 for u in urls :

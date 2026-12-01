@@ -35,8 +35,12 @@ class LeanbackMedia3VideoPlayer(
     private val coroutineScope: CoroutineScope,
 ) : LeanbackVideoPlayer(coroutineScope) {
     companion object {
-        private const val IO_RETRY_MAX = 3
-        private const val IO_RETRY_DELAY_MS = 1500L
+        // 内核在播放列表被上游拒绝时会进入阶梯退避（12/25/45/90 秒），
+        // 所以重试间隔要能跨过第一个退避窗口：0/3/6/9/12 秒，
+        // 最后一次正好落在网关放行之后，短暂拒绝窗口有机会自己恢复，
+        // 用户不用手动换台。总等待仍约 12 秒，和原来"十来秒"的体感一致。
+        private const val IO_RETRY_MAX = 4
+        private const val IO_RETRY_DELAY_MS = 3000L
     }
 
     private val videoPlayer = ExoPlayer.Builder(
