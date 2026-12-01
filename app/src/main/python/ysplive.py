@@ -266,7 +266,28 @@ def log (msg ,min_interval =0.0 ):
             _last_log_times .clear ()
         line ='[%s] %s'%(time .strftime ('%H:%M:%S'),clean_msg )
         global_log_ring .append (line )
+        _log_persist (line )
     print (line ,flush =True )
+
+# 日志落盘：出问题时（尤其是"开机后卫视全挂"这类瞬时故障）事后能回查时间线，
+# 不再依赖用户复述。文件在应用私有目录，512KB 轮转一份，读写失败自动降级为仅内存。
+_LOG_FILE_PATH =['']
+_LOG_FILE_LINES =[0]
+def _log_persist (line ):
+    path =_LOG_FILE_PATH [0 ]
+    if not path :
+        return 
+    try :
+        with open (path ,'a',encoding ='utf-8')as f :
+            f .write (line +'\n')
+        _LOG_FILE_LINES [0 ]+=1 
+        if _LOG_FILE_LINES [0 ]%200 ==0 and os .path .getsize (path )>512 *1024 :
+            try :
+                os .replace (path ,path +'.1')
+            except OSError :
+                pass 
+    except Exception :
+        _LOG_FILE_PATH [0 ]=''
 def java_string_hashcode (value :str )->int :
     h =0 
     for ch in value :
@@ -3760,7 +3781,6 @@ def wrap_bk_playlist_ts_urls (playlist :str ,base_url :str )->str :
     return '\n'.join (out )+'\n'
 def _bk_family_order ():
     """取址/拉取用哪个出口地址族，IPv6 优先。
-
     设备自己拿到的 IPv6 是固定地址；IPv4 往往是共享地址池，一旦被上游标记，
     同一 CDN 节点会出现「IPv4 403 / IPv6 200」（实测：同一时刻、同一节点、
     同一 TLS 栈，强制 IPv4 两条地址全 403，强制 IPv6 全 200）。
@@ -3776,12 +3796,23 @@ def _bk_family_order ():
     except Exception :
         pass
     return ('4',)
+# 频道级 403 退避：播放列表被上游拒绝后，按次数逐级拉长重试间隔。
+# 播放器每秒轮询会把「取址→403」放大成请求风暴（日志里能到 2~4 请求/秒），
+# 既拿不到列表，又可能延长上游的限制窗口，所以这里直接挡住重复取址。
+_BK_403_UNTIL ={}
+_BK_403_COUNT ={}
+_BK_403_BACKOFF =(30.0 ,60.0 ,120.0 ,300.0 )
 def bk_refresh (ch ):
     # bk m3u8 URL 带 svrtime 签名，有效期极短（实测约 1-2 秒！），
     # 必须「生成后立即拉取」，绝不能缓存 URL 或在中间插入限流延迟，
     # 否则 URL 到你手里时已过期 -> 403。
     # 每轮都调 bk_playurls 拿全新地址，立刻用 curl/http.client 拉，全部地址都试。
     last_err =''
+    # 频道级 403 退避：播放列表被上游连续拒绝时，播放器每秒的重试会变成
+    # 「取址→403」风暴，既没用又可能延长限制窗口。这里直接挡住后续重试。
+    gate =_BK_403_UNTIL .get (ch .slug ,0.0 )
+    if time .time ()<gate :
+        raise RuntimeError ('上游 403，%d 秒后再试'%int (gate -time .time ()))
     # 出口地址族顺序：IPv6 优先。设备自身拿到的 IPv6 是固定地址；宽带 IPv4 多为
     # 运营商 CGNAT 共享地址，被上游标记后同一节点会出现「IPv4 403 / IPv6 200」
     # （已实测：同一时刻、同一节点、同一 TLS 栈，强制 IPv4 两条地址全 403，
@@ -3835,6 +3866,8 @@ def bk_refresh (ch ):
                 with ch .lock :
                     ch .bk_playlist =pl
                     ch .last_error =''
+                _BK_403_UNTIL .pop (ch .slug ,None )
+                _BK_403_COUNT .pop (ch .slug ,None )
                 return True
             if urls and rejected_all :
                 for u in urls :
@@ -3844,6 +3877,15 @@ def bk_refresh (ch ):
             # 非拒绝类失败（超时/断流）：同族再取一次新地址重试
     ch .bk_urls =[]
     ch .bk_urls_time =0
+    if '403'in last_err or '401'in last_err or '451'in last_err :
+        n =_BK_403_COUNT .get (ch .slug ,0 )+1 
+        _BK_403_COUNT [ch .slug ]=n 
+        wait =_BK_403_BACKOFF [min (n -1 ,len (_BK_403_BACKOFF )-1 )]
+        _BK_403_UNTIL [ch .slug ]=time .time ()+wait 
+        log (f'[{ch .slug }] 播放列表被上游拒绝，{int (wait )}s 内不再重复取址',min_interval =10.0 )
+        # 接入全局保护：短时间内多个不同频道都被拒，说明这个出口整体被限流，
+        # 继续换频道试只会加深限制（实测拒绝会从个别频道扩散到整批卫视）。
+        _bk_note_soft_limit (ch .slug )
     raise RuntimeError (last_err [:120 ]or 'bk playlist failed')
 def refresh_once (ch ,is_foreground :bool =False ,jce_only :bool =False ):
     try :
@@ -4575,6 +4617,9 @@ class Handler (BaseHTTPRequestHandler ):
             if not ch :
                 self ._send (404 ,'未知频道\n',head_only =head_only )
                 return 
+            # 记录每次播放列表请求（同频道 30s 一条）：出问题时可确认
+            # 「应用到底有没有把请求发出来」，分清是应用侧还是上游侧。
+            log (f'[{canonical }] 收到播放列表请求',min_interval =30.0 )
             proto =self .headers .get ('X-Forwarded-Proto','http').split (',')[0 ].strip ().lower ()or 'http'
             if catchup_times and (canonical in TIMESHIFT_SUPPORTED ):
                 start_ts ,end_ts =catchup_times 
@@ -4639,9 +4684,10 @@ class Handler (BaseHTTPRequestHandler ):
             # 窗口取 60s：电视上的播放器重试间隔通常在数秒级，20s 窗口太短，
             # 用户重试时往往已经出界，于是又白白等满一次冷拉超时。
             if now_ts -getattr (ch ,'last_fail_time',0 )<60.0 and ('403'in (ch .last_error or '')or '503'in (ch .last_error or '')):
+                log (f'[{ch .slug }] 60s 内已失败过，快速返回 503（{ch .last_error [:40 ]}）',min_interval =30.0 )
                 trigger_background_refresh (ch )
                 if '403'in (ch .last_error or ''):
-                    self ._send (503 ,'频道 %s 暂不可用：当前网络出口被上游限制，央视/4K 频道不受影响，请稍后重试\n'%ch .name ,head_only =head_only )
+                    self ._send (503 ,'频道 %s 的源暂时被上游拒绝（按频道下发，与网络无关），请稍后重试或换台\n'%ch .name ,head_only =head_only )
                 else :
                     self ._send (503 ,'频道 %s 上游暂时拒绝 (%s)，请稍后重试或换台\n'%(ch .name ,ch .last_error [:60 ]),head_only =head_only )
                 return 
@@ -4670,7 +4716,7 @@ class Handler (BaseHTTPRequestHandler ):
             if not ch .last_error :
                 ch .last_error ='上游未返回可用播放列表'
             if '403'in (ch .last_error or ''):
-                self ._send (503 ,'频道 %s 暂不可用：当前网络出口被上游限制，央视/4K 频道不受影响，请稍后重试\n'%ch .name ,head_only =head_only )
+                self ._send (503 ,'频道 %s 的源暂时被上游拒绝（按频道下发，与网络无关），请稍后重试或换台\n'%ch .name ,head_only =head_only )
             else :
                 self ._send (503 ,'频道 %s 源暂时不可用 (%s)，请稍后重试或换台\n'%(ch .name ,ch .last_error or '拉取中'),head_only =head_only )
             return 
@@ -4803,6 +4849,9 @@ def main ():
             f .write ('ok')
         os .remove (test_file )
         log (f'[系统] 持久化存储目录: {data_dir } (读写权限正常)')
+        # 日志落盘：出问题时能回查时间线（512KB 轮转）
+        _LOG_FILE_PATH [0 ]=os .path .join (data_dir ,'gwlog.txt')
+        log (f'[系统] 日志文件: {_LOG_FILE_PATH [0 ]}')
     except OSError as e :
         log (f'[系统] 警告: 持久化目录 {data_dir } 写入受限 ({e })，状态将保持内存模式')
     _ ,jce_from_disk =init_jce_identity (data_dir )
@@ -4963,6 +5012,9 @@ def start_server (port =8767 ,bind ='127.0.0.1',no_4k =False ,no_engine =True ,e
             f .write ('ok')
         os .remove (test_file )
         log (f'[系统] 持久化存储目录: {data_dir } (读写权限正常)')
+        # 日志落盘：出问题时能回查时间线（512KB 轮转）
+        _LOG_FILE_PATH [0 ]=os .path .join (data_dir ,'gwlog.txt')
+        log (f'[系统] 日志文件: {_LOG_FILE_PATH [0 ]}')
     except OSError as e :
         log (f'[系统] 警告: 持久化目录 {data_dir } 写入受限 ({e })，状态将保持内存模式')
     # JCE 1080p 身份（新版 iOS 50001，窗口复用），须在设备协议初始化前就绪
@@ -5007,6 +5059,12 @@ def start_server (port =8767 ,bind ='127.0.0.1',no_4k =False ,no_engine =True ,e
     c_weishi =len ([c for c in global_channel_dir .unique_channels ()if c ['group']=='卫视'])
     log ('====================================================================')
     log (f'ysp-live (Android) 启动: {channels_count } 频道 (央视 {c_yangshi } / 卫视 {c_weishi }) 监听 {bind }:{port }')
+    try :
+        with open ('/proc/uptime')as _uf :
+            _up =float (_uf .read ().split ()[0 ])
+        log (f'[系统] 设备已开机 {_up :.0f}s；取址出口顺序 {_bk_family_order ()}')
+    except Exception :
+        pass 
     log (f'订阅: http://127.0.0.1:{port }/all.m3u  (诊断: /diag)')
     threading .Thread (target =_ysp_srv .serve_forever ,daemon =True ,name ='ysp-http').start ()
     # 启动后台预热：v1.0.10 验证过、v2.0.0 换内核丢失的机制。
