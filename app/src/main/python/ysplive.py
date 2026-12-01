@@ -2006,6 +2006,33 @@ def query_param (url :str ,name :str ):
 # 记录 https 分片被 CDN 反爬直接拒绝的 host：命中后该 host 的分片直接走 http，
 # 不再每次都先撞一次 403（一次 403 就是一次无效上游请求，也会累积风控计数）。
 _TS_HTTPS_BLOCKED =set ()
+# 这份名单必须落盘：它是"该 host 的 https 一定不可用"的事实，
+# 只放在内存里的话，每次冷启动都会把所有 host 重新撞一遍，
+# 而 https 被拒的那次往返正是首屏黑屏的一部分。
+_TS_BLOCKED_PATH =['']
+_TS_BLOCKED_SAVED =[set ()]
+def _ts_blocked_load ():
+    path =_TS_BLOCKED_PATH [0 ]
+    if not path :
+        return 
+    try :
+        with open (path ,'r',encoding ='utf-8')as f :
+            for line in f :
+                h =line .strip ()
+                if h :
+                    _TS_HTTPS_BLOCKED .add (h )
+    except Exception :
+        pass 
+def _ts_blocked_persist ():
+    path =_TS_BLOCKED_PATH [0 ]
+    if not path or _TS_HTTPS_BLOCKED ==_TS_BLOCKED_SAVED [0 ]:
+        return 
+    try :
+        with open (path ,'w',encoding ='utf-8')as f :
+            f .write ('\n'.join (sorted (_TS_HTTPS_BLOCKED )))
+        _TS_BLOCKED_SAVED [0 ]=set (_TS_HTTPS_BLOCKED )
+    except Exception :
+        pass 
 def proxy_ts_token (url :str ):
     if '?'not in url :
         return None 
@@ -4523,7 +4550,7 @@ class Handler (BaseHTTPRequestHandler ):
                 headers =_playback_request_headers (playback_headers ,extra )
                 req_method ='HEAD'if head_only else 'GET'
 
-                def _open_ts (u ):
+                def _open_ts (u ,conn_timeout =30 ):
                     p =urllib .parse .urlsplit (u )
                     h =p .hostname 
                     https =p .scheme =='https'
@@ -4534,9 +4561,9 @@ class Handler (BaseHTTPRequestHandler ):
                     hd =dict (headers )
                     hd ['Host']=f'{h }:{p .port }'if p .port else h 
                     if https :
-                        c =http .client .HTTPSConnection (h ,pt ,timeout =30 ,context =ssl .create_default_context ())
+                        c =http .client .HTTPSConnection (h ,pt ,timeout =conn_timeout ,context =ssl .create_default_context ())
                     else :
-                        c =http .client .HTTPConnection (h ,pt ,timeout =30 )
+                        c =http .client .HTTPConnection (h ,pt ,timeout =conn_timeout )
                     try :
                         c .request (req_method ,tgt ,headers =hd )
                         return c ,c .getresponse ()
@@ -4552,12 +4579,25 @@ class Handler (BaseHTTPRequestHandler ):
                 if alt_url and host_key in _TS_HTTPS_BLOCKED :
                     conn ,resp =_open_ts (alt_url )
                 else :
-                    conn ,resp =_open_ts (real_url )
-                    if alt_url and resp .status in (401 ,403 ,451 ):
-                        try :
-                            conn .close ()
-                        except Exception :
-                            pass 
+                    # https 首试超时压到 6 秒（有 http 兜底时）。
+                    # 部分边缘节点对脚本客户端的 https 不是回 403，而是干脆不响应；
+                    # 原来 30 秒超时会让首个分片一直挂着，播放器先超时，
+                    # 表现就是「切过去黑屏十几秒然后 2004」。这里连同连接异常一起兜底：
+                    # 只要 https 这条路不通（4xx 或超时报错），立刻改走 http。
+                    conn ,resp =None ,None 
+                    _first_err =None 
+                    try :
+                        conn ,resp =_open_ts (real_url ,6 if alt_url else 30 )
+                    except Exception as _e :
+                        _first_err =_e 
+                    _need_alt =conn is None or (alt_url is not None and resp .status in (401 ,403 ,451 ))
+                    if alt_url and _need_alt :
+                        if conn is not None :
+                            try :
+                                conn .close ()
+                            except Exception :
+                                pass 
+                        conn ,resp =None ,None 
                         conn2 ,resp2 =None ,None 
                         try :
                             conn2 ,resp2 =_open_ts (alt_url )
@@ -4566,12 +4606,24 @@ class Handler (BaseHTTPRequestHandler ):
                         if resp2 is not None and resp2 .status ==200 :
                             conn ,resp =conn2 ,resp2 
                             _TS_HTTPS_BLOCKED .add (host_key )
-                            log (f'[网络] {host } 的 https 分片被反爬拒绝，改用 http 拉取',min_interval =300.0 )
-                        elif conn2 is not None :
-                            try :
-                                conn2 .close ()
-                            except Exception :
-                                pass 
+                            _ts_blocked_persist ()
+                            log (f'[网络] {host } 的 https 分片不可用，改用 http 拉取',min_interval =300.0 )
+                        else :
+                            if conn2 is not None :
+                                try :
+                                    conn2 .close ()
+                                except Exception :
+                                    pass 
+                            if _first_err is not None :
+                                raise _first_err 
+                            raise RuntimeError ('upstream ts unavailable')
+                    if conn is None :
+                        if _first_err is not None :
+                            raise _first_err 
+                        raise RuntimeError ('upstream ts unavailable')
+                # 记录分片转发耗时：首屏黑屏十几秒时，这里能分清是上游慢
+                # 还是播放器根本没来取分片（后者日志里不会有任何分片记录）。
+                _seg_t0 =time .time ()
                 try :
                     resp_headers_to_pass ={}
                     for k ,v in resp .getheaders ():
@@ -4613,6 +4665,9 @@ class Handler (BaseHTTPRequestHandler ):
                                 global_ts_cache .set (real_url ,bytes (body_buffer ),resp_headers_to_pass )
                 finally :
                     conn .close ()
+                    _seg_cost =time .time ()-_seg_t0 
+                    if _seg_cost >2.5 :
+                        log (f'[网络] 分片转发耗时 {_seg_cost :.1f}s（状态 {resp .status }，{host }）',min_interval =20.0 )
             except (BrokenPipeError ,ConnectionResetError ):
                 pass 
             except Exception as e :
@@ -4885,6 +4940,9 @@ def main ():
         # 日志落盘：出问题时能回查时间线（512KB 轮转）
         _LOG_FILE_PATH [0 ]=os .path .join (data_dir ,'gwlog.txt')
         log (f'[系统] 日志文件: {_LOG_FILE_PATH [0 ]}')
+        # https 分片黑名单也落盘，冷启动直接走 http，少一次注定失败的往返
+        _TS_BLOCKED_PATH [0 ]=os .path .join (data_dir ,'ts_https_blocked.txt')
+        _ts_blocked_load ()
     except OSError as e :
         log (f'[系统] 警告: 持久化目录 {data_dir } 写入受限 ({e })，状态将保持内存模式')
     _ ,jce_from_disk =init_jce_identity (data_dir )
@@ -5011,14 +5069,28 @@ def warmup_all_channels ():
         chs =[c for c in CHANNEL_MAP .values ()if c .slug in active_backend_channels and c .mode !='bk'][:8 ]
         log (f'[系统] 启动预热：{len (chs) } 个高码率频道（仅设备协议，串行）…')
         ok_cnt =0
+        tried =0
+        fail_streak =0
         for c in chs :
+            tried +=1
+            ok =False
             try :
-                if warmup_channel (c ,jce_only =True ):
-                    ok_cnt +=1
+                ok =warmup_channel (c ,jce_only =True )
             except Exception :
-                pass
+                ok =False
+            if ok :
+                ok_cnt +=1
+                fail_streak =0
+            else :
+                fail_streak +=1
+                # 连着两个都取不到源，说明这批频道此刻用设备协议就是拿不到
+                # （历史日志里每次启动都是 0/8）。继续串行试下去只会白占十几秒、
+                # 和用户首次切台抢引擎和网络，干脆收工，等真正切台时按需解析。
+                if fail_streak >=2 and ok_cnt ==0 :
+                    log ('[系统] 启动预热：首批频道未取到源，本轮提前结束（不影响按需解析）',min_interval =30.0 )
+                    break
             time .sleep (1.0 )
-        log (f'[系统] 启动预热完成：{ok_cnt }/{len (chs) } 个高码率频道已就绪')
+        log (f'[系统] 启动预热完成：{ok_cnt }/{tried } 个高码率频道已就绪')
     threading .Thread (target =_run ,daemon =True ,name ='warmup').start ()
 
 def start_server (port =8767 ,bind ='127.0.0.1',no_4k =False ,no_engine =True ,engine_port =8787 ,cache_mb =64 ,links_per_device =6 ,zap_debounce =10.0 ,timeout =10.0 ,data_dir =''):
@@ -5048,6 +5120,9 @@ def start_server (port =8767 ,bind ='127.0.0.1',no_4k =False ,no_engine =True ,e
         # 日志落盘：出问题时能回查时间线（512KB 轮转）
         _LOG_FILE_PATH [0 ]=os .path .join (data_dir ,'gwlog.txt')
         log (f'[系统] 日志文件: {_LOG_FILE_PATH [0 ]}')
+        # https 分片黑名单也落盘，冷启动直接走 http，少一次注定失败的往返
+        _TS_BLOCKED_PATH [0 ]=os .path .join (data_dir ,'ts_https_blocked.txt')
+        _ts_blocked_load ()
     except OSError as e :
         log (f'[系统] 警告: 持久化目录 {data_dir } 写入受限 ({e })，状态将保持内存模式')
     # JCE 1080p 身份（新版 iOS 50001，窗口复用），须在设备协议初始化前就绪
