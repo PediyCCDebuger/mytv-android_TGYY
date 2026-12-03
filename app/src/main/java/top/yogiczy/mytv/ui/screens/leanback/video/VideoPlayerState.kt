@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,11 +32,21 @@ class LeanbackVideoPlayerState(
     /** 错误 */
     var error by mutableStateOf<String?>(null)
 
+    /** 是否已出首帧（切台后到新画面出现前为 false，用于显示加载提示） */
+    var hasFirstFrame by mutableStateOf(false)
+        private set
+
+    /** 本次切换开始时间：界面据此判断「等了多久还没画面」 */
+    var prepareStartedAt by mutableLongStateOf(0L)
+        private set
+
     /** 元数据 */
     var metadata by mutableStateOf(LeanbackVideoPlayer.Metadata())
 
     fun prepare(url: String) {
         error = null
+        hasFirstFrame = false
+        prepareStartedAt = System.currentTimeMillis()
         instance.prepare(url)
     }
 
@@ -87,6 +98,7 @@ class LeanbackVideoPlayerState(
         }
         instance.onReady { onReadyListeners.forEach { it.invoke() } }
         instance.onBuffering { if (it) error = null }
+        instance.onFirstFrame { hasFirstFrame = true }
         instance.onPrepared { }
         instance.onMetadata { metadata = it }
         instance.onCutoff { onCutoffListeners.forEach { it.invoke() } }

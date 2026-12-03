@@ -143,6 +143,7 @@ fun LeanbackMainContent(
         LeanbackVideoScreen(
             state = videoPlayerState,
             showMetadataProvider = { settingsViewModel.debugShowVideoPlayerMetadata },
+            loadingTitleProvider = { mainContentState.currentIptv.name },
             modifier = Modifier
                 .focusRequester(focusRequester)
                 .focusable()

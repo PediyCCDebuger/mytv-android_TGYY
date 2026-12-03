@@ -41,6 +41,7 @@ abstract class LeanbackVideoPlayer(
     private val onPreparedListeners = mutableListOf<() -> Unit>()
     private val onMetadataListeners = mutableListOf<(metadata: Metadata) -> Unit>()
     private val onCutoffListeners = mutableListOf<() -> Unit>()
+    private val onFirstFrameListeners = mutableListOf<() -> Unit>()
 
     private fun clearAllListeners() {
         onResolutionListeners.clear()
@@ -50,6 +51,7 @@ abstract class LeanbackVideoPlayer(
         onPreparedListeners.clear()
         onMetadataListeners.clear()
         onCutoffListeners.clear()
+        onFirstFrameListeners.clear()
     }
 
     protected fun triggerResolution(width: Int, height: Int) {
@@ -86,6 +88,10 @@ abstract class LeanbackVideoPlayer(
 
     protected fun triggerMetadata(metadata: Metadata) {
         onMetadataListeners.forEach { it(metadata) }
+    }
+
+    protected fun triggerFirstFrame() {
+        onFirstFrameListeners.forEach { it() }
     }
 
     protected fun triggerCurrentPosition(newPosition: Long) {
@@ -125,6 +131,11 @@ abstract class LeanbackVideoPlayer(
 
     fun onCutoff(listener: () -> Unit) {
         onCutoffListeners.add(listener)
+    }
+
+    /** 首帧已渲染：用于区分「切换中还没画面」和「已在播」 */
+    fun onFirstFrame(listener: () -> Unit) {
+        onFirstFrameListeners.add(listener)
     }
 
     data class PlaybackException(

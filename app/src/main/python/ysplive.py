@@ -2003,34 +2003,48 @@ def query_param (url :str ,name :str ):
         if key ==name :
             return value 
     return None 
-# 记录 https 分片被 CDN 反爬直接拒绝的 host：命中后该 host 的分片直接走 http，
-# 不再每次都先撞一次 403（一次 403 就是一次无效上游请求，也会累积风控计数）。
-_TS_HTTPS_BLOCKED =set ()
-# 这份名单必须落盘：它是"该 host 的 https 一定不可用"的事实，
-# 只放在内存里的话，每次冷启动都会把所有 host 重新撞一遍，
-# 而 https 被拒的那次往返正是首屏黑屏的一部分。
+# 记录 https 分片曾因反爬被拒的 host：命中后该 host 的分片先走 http，
+# 省掉一次无效往返（一次 403 就是一次无效上游请求，也会累积风控计数）。
+# 但这里只能存「带过期的短期记忆」：CDN 策略会变，有的节点后来只接受 https，
+# 若永久记住 http 可用就会把该频道彻底卡死——实际踩过：前一天记下 http 可用，
+# 第二天 http 全 403、https 反而 200，表现为卫视全部播不了且重启无效。
+_TS_HTTPS_BLOCKED ={}          # host -> 记忆到期时间戳
+_TS_HTTPS_TTL =1800.0          # 30 分钟后重新尝试 https
 _TS_BLOCKED_PATH =['']
-_TS_BLOCKED_SAVED =[set ()]
+_TS_BLOCKED_SAVED =[{}]
 def _ts_blocked_load ():
     path =_TS_BLOCKED_PATH [0 ]
     if not path :
         return 
+    now =time .time ()
     try :
         with open (path ,'r',encoding ='utf-8')as f :
             for line in f :
-                h =line .strip ()
-                if h :
-                    _TS_HTTPS_BLOCKED .add (h )
+                parts =line .strip ().split ()
+                if not parts :
+                    continue 
+                h =parts [0 ]
+                try :
+                    exp =float (parts [1 ])if len (parts )>1 else now +_TS_HTTPS_TTL 
+                except ValueError :
+                    exp =now +_TS_HTTPS_TTL 
+                if exp >now :
+                    _TS_HTTPS_BLOCKED [h ]=exp 
+        _TS_BLOCKED_SAVED [0 ]=dict (_TS_HTTPS_BLOCKED )
     except Exception :
         pass 
 def _ts_blocked_persist ():
     path =_TS_BLOCKED_PATH [0 ]
-    if not path or _TS_HTTPS_BLOCKED ==_TS_BLOCKED_SAVED [0 ]:
+    if not path :
+        return 
+    now =time .time ()
+    alive ={h :t for h ,t in _TS_HTTPS_BLOCKED .items ()if t >now }
+    if alive ==_TS_BLOCKED_SAVED [0 ]:
         return 
     try :
         with open (path ,'w',encoding ='utf-8')as f :
-            f .write ('\n'.join (sorted (_TS_HTTPS_BLOCKED )))
-        _TS_BLOCKED_SAVED [0 ]=set (_TS_HTTPS_BLOCKED )
+            f .write ('\n'.join (f'{h}\t{t:.0f}'for h ,t in sorted (alive .items ())))
+        _TS_BLOCKED_SAVED [0 ]=alive 
     except Exception :
         pass 
 def proxy_ts_token (url :str ):
@@ -4550,7 +4564,7 @@ class Handler (BaseHTTPRequestHandler ):
                 headers =_playback_request_headers (playback_headers ,extra )
                 req_method ='HEAD'if head_only else 'GET'
 
-                def _open_ts (u ,conn_timeout =30 ):
+                def _open_ts (u ,conn_timeout =30 ,fam =None ):
                     p =urllib .parse .urlsplit (u )
                     h =p .hostname 
                     https =p .scheme =='https'
@@ -4564,6 +4578,19 @@ class Handler (BaseHTTPRequestHandler ):
                         c =http .client .HTTPSConnection (h ,pt ,timeout =conn_timeout ,context =ssl .create_default_context ())
                     else :
                         c =http .client .HTTPConnection (h ,pt ,timeout =conn_timeout )
+                    # 显式指定出口地址族：分片与取址必须走同一族，
+                    # 且不同族在上游的放行策略确实不同（实测同地址 IPv4 200、IPv6 被拒）。
+                    if fam :
+                        try :
+                            _infos =socket .getaddrinfo (h ,pt ,socket .AF_INET6 if fam =='6'else socket .AF_INET ,socket .SOCK_STREAM )
+                            _ip =_infos [0 ][4 ][0 ]if _infos else None 
+                        except OSError :
+                            _ip =None 
+                        if _ip :
+                            _target =(_ip ,pt )
+                            def _create_conn (address ,timeout =None ,source_address =None ):
+                                return socket .create_connection (_target ,timeout or conn_timeout )
+                            c ._create_connection =_create_conn 
                     try :
                         c .request (req_method ,tgt ,headers =hd )
                         return c ,c .getresponse ()
@@ -4576,51 +4603,51 @@ class Handler (BaseHTTPRequestHandler ):
 
                 host_key =host .lower ()
                 alt_url ='http://'+real_url [8 :]if real_url .startswith ('https://')else None 
-                if alt_url and host_key in _TS_HTTPS_BLOCKED :
-                    conn ,resp =_open_ts (alt_url )
-                else :
-                    # https 首试超时压到 6 秒（有 http 兜底时）。
-                    # 部分边缘节点对脚本客户端的 https 不是回 403，而是干脆不响应；
-                    # 原来 30 秒超时会让首个分片一直挂着，播放器先超时，
-                    # 表现就是「切过去黑屏十几秒然后 2004」。这里连同连接异常一起兜底：
-                    # 只要 https 这条路不通（4xx 或超时报错），立刻改走 http。
-                    conn ,resp =None ,None 
-                    _first_err =None 
-                    try :
-                        conn ,resp =_open_ts (real_url ,6 if alt_url else 30 )
-                    except Exception as _e :
-                        _first_err =_e 
-                    _need_alt =conn is None or (alt_url is not None and resp .status in (401 ,403 ,451 ))
-                    if alt_url and _need_alt :
-                        if conn is not None :
-                            try :
-                                conn .close ()
-                            except Exception :
-                                pass 
-                        conn ,resp =None ,None 
-                        conn2 ,resp2 =None ,None 
+                # 分片拉取要同时考虑协议（https/http）与出口族（v6/v4）两个维度：
+                # 上游对不同协议、不同族的放行策略并不一致，且会随时间翻转
+                # （踩过：https 被反爬拒而 http 可用；隔天 http 全 403、https 反而 200）。
+                # 因此按「短期记忆优先 + 另一组合兜底」逐个尝试，每次失败都汇总进日志，
+                # 避免再出现「静默 502、无任何线索」的情况。
+                _remember_http =alt_url is not None and _TS_HTTPS_BLOCKED .get (host_key ,0 )>time .time ()
+                _seg_schemes =(['http','https']if _remember_http else (['https','http']if alt_url else ['https']))
+                _seg_errs =[]
+                _seg_hit =''
+                _seg_deadline =time .time ()+9.0   # 分片总预算：宁可尽快失败让播放器重试，也不要挂满 30s
+                conn ,resp =None ,None 
+                for _scheme in _seg_schemes :
+                    _u =real_url if _scheme =='https'else alt_url 
+                    for _fam in _bk_family_order ():
+                        _left =_seg_deadline -time .time ()
+                        if _left <1.0 :
+                            _seg_errs .append ('budget-exhausted')
+                            break 
+                        _c =_r =None 
                         try :
-                            conn2 ,resp2 =_open_ts (alt_url )
+                            _c ,_r =_open_ts (_u ,min (6 if _scheme =='https'and alt_url else 30 ,_left ),_fam )
+                        except Exception as _e :
+                            _seg_errs .append (f'{_scheme}/v{_fam}:{type (_e ).__name__}({str (_e )[:50 ]})')
+                            continue 
+                        if _r is not None and _r .status ==200 :
+                            conn ,resp =_c ,_r 
+                            _seg_hit =f'{_scheme}/v{_fam}'
+                            if _scheme =='http'and alt_url :
+                                _TS_HTTPS_BLOCKED [host_key ]=time .time ()+_TS_HTTPS_TTL 
+                                _ts_blocked_persist ()
+                                log (f'[网络] {host } 的 https 分片不可用，改用 http 拉取',min_interval =300.0 )
+                            elif _TS_HTTPS_BLOCKED .pop (host_key ,None )is not None :
+                                # https 恢复可用：撤销 http 记忆，后续直接走 https。
+                                _ts_blocked_persist ()
+                            break 
+                        _seg_errs .append (f'{_scheme}/v{_fam}:{_r .status if _r is not None else "noresp"}')
+                        try :
+                            if _c is not None :
+                                _c .close ()
                         except Exception :
                             pass 
-                        if resp2 is not None and resp2 .status ==200 :
-                            conn ,resp =conn2 ,resp2 
-                            _TS_HTTPS_BLOCKED .add (host_key )
-                            _ts_blocked_persist ()
-                            log (f'[网络] {host } 的 https 分片不可用，改用 http 拉取',min_interval =300.0 )
-                        else :
-                            if conn2 is not None :
-                                try :
-                                    conn2 .close ()
-                                except Exception :
-                                    pass 
-                            if _first_err is not None :
-                                raise _first_err 
-                            raise RuntimeError ('upstream ts unavailable')
-                    if conn is None :
-                        if _first_err is not None :
-                            raise _first_err 
-                        raise RuntimeError ('upstream ts unavailable')
+                    if conn is not None :
+                        break 
+                if conn is None :
+                    raise RuntimeError ('upstream ts unavailable | '+' | '.join (_seg_errs [:6 ]))
                 # 记录分片转发耗时：首屏黑屏十几秒时，这里能分清是上游慢
                 # 还是播放器根本没来取分片（后者日志里不会有任何分片记录）。
                 _seg_t0 =time .time ()
@@ -4671,6 +4698,12 @@ class Handler (BaseHTTPRequestHandler ):
             except (BrokenPipeError ,ConnectionResetError ):
                 pass 
             except Exception as e :
+                # 分片失败以前是静默的 502：播放器只表现为黑屏，日志里查不到任何线索。
+                # 这里必须留一行，写明 host 与各组合的失败原因。
+                try :
+                    log (f'[网络] 分片拉取失败 {locals ().get ("host","?")} | {str (e )[:220 ]}',min_interval =5.0 )
+                except Exception :
+                    pass 
                 try :
                     self .send_error (502 ,f'Upstream CDN error: {e }')
                 except Exception :

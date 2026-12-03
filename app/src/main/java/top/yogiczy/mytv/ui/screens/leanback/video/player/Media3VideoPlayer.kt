@@ -112,6 +112,11 @@ class LeanbackMedia3VideoPlayer(
             triggerResolution(videoSize.width, videoSize.height)
         }
 
+        override fun onRenderedFirstFrame() {
+            // 首个画面已上屏：切台/加载提示据此收起
+            triggerFirstFrame()
+        }
+
         override fun onPlayerError(ex: Media3PlaybackException) {
             // 如果是直播加载位置错误，尝试重新播放
             if (ex.errorCode == Media3PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
