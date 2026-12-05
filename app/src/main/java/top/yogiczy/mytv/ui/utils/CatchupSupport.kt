@@ -74,9 +74,10 @@ object CatchupSupport {
         return supportedChannels.contains(slug)
     }
 
-    // 探测失败的频道在 10 分钟内不再重复探测，避免每次按确认都白等几秒
+    // 探测失败的频道在短时间内不再重复探测，避免每次按确认都白等几秒。
+    // 瞬时失败（上游抖动、网络波动）很快会恢复，锁太久会让用户一直看到"不支持"
     private val probeFailAt = mutableMapOf<String, Long>()
-    private const val PROBE_FAIL_TTL = 10 * 60_000L
+    private const val PROBE_FAIL_TTL = 60_000L
 
     /**
      * 真正问一次网关：这个时段能不能取到回看流。

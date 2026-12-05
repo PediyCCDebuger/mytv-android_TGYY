@@ -375,7 +375,12 @@ fun LeanbackMainContent(
                                         )
                                         LeanbackToastState.I.showToast("回看：${programme.title}")
                                     } else {
-                                        LeanbackToastState.I.showToast("当前源暂不支持回看")
+                                        // 频道根本不支持回看与探测瞬时失败分开提示，
+                                        // 后者稍后重试即可，不该说成"不支持"
+                                        LeanbackToastState.I.showToast(
+                                            if (CatchupSupport.isSupported(iptv)) "回看探测失败，请稍后重试"
+                                            else "当前源暂不支持回看"
+                                        )
                                     }
                                 }
                             }

@@ -4864,6 +4864,9 @@ class Handler (BaseHTTPRequestHandler ):
                 err ='该频道不在回看支持列表'
             payload ={'channel':slug ,'ok':bool (catch_url ),'error':err ,
                       'elapsed_ms':int ((time .time ()-t0 )*1000 )}
+            log (f'[回看] 探测 {slug } {start_ts }~{end_ts } -> '
+                 f"{'成功'if catch_url else '失败'}"
+                 f"{('%s'%err )if err else ''} ({payload ['elapsed_ms' ]}ms)")
             self ._send (200 ,json .dumps (payload ,ensure_ascii =False )+'\n','application/json; charset=utf-8',head_only =head_only )
             return 
         if path =='/log':

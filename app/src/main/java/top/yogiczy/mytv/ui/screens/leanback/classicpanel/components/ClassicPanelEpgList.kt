@@ -52,6 +52,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -120,6 +121,11 @@ fun LeanbackClassicPanelEpgList(
         val coroutineScope = rememberCoroutineScope()
         var listHasFocus by remember { mutableStateOf(false) }
 
+        val density = LocalDensity.current
+        // 底部渐隐区高度：光标项必须完整显示在渐隐线之上，
+        // 否则即使几何上还在容器内，视觉上也是"被淡出截断"
+        val fadeBottomPx = with(density) { 56.dp.toPx() }
+
         // 面板刚显示时焦点节点可能还没挂到窗口上，重试到真正拿到焦点为止
         LaunchedEffect(Unit) {
             repeat(40) {
@@ -129,17 +135,21 @@ fun LeanbackClassicPanelEpgList(
             }
         }
 
-        fun fullyVisibleRange(): IntRange? {
+        // 当前"完整显示在渐隐线之上"的索引区间；null 表示尚未完成布局。
+        // 不能只按视口边界判断：容器底边之内的项仍可能落在渐隐区里被淡出，
+        // 光标移进去就是"最后一项被遮挡"的观感
+        fun cursorVisibleRange(): IntRange? {
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo
             if (visible.isEmpty()) return null
 
+            val fadeLine = info.viewportSize.height - fadeBottomPx
             var first = -1
             var last = -1
             for (item in visible) {
-                val fullyVisible = item.offset >= info.viewportStartOffset &&
-                        item.offset + item.size <= info.viewportEndOffset
-                if (fullyVisible) {
+                val aboveFade = item.offset >= info.viewportStartOffset &&
+                        item.offset + item.size <= fadeLine
+                if (aboveFade) {
                     if (first < 0) first = item.index
                     last = item.index
                 }
@@ -147,8 +157,23 @@ fun LeanbackClassicPanelEpgList(
             return if (first >= 0 && last >= first) first..last else null
         }
 
+        // 上翻后复核：若几何偏差使光标项仍压在渐隐线上，微调窗口使其底边贴线
+        suspend fun ensureCursorAboveFade(target: Int) {
+            val info = listState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == target } ?: run {
+                listState.scrollToItem(target)
+                return
+            }
+            val fadeLine = info.viewportSize.height - fadeBottomPx
+            val desiredTop = fadeLine - item.size
+            if (item.offset + item.size > fadeLine && desiredTop > 0f) {
+                listState.scrollToItem(target, scrollOffset = -desiredTop.toInt())
+            }
+        }
+
         /**
-         * 上下键移动光标：屏内只移光标，越界整页刷新（下移落最前、上移落最后）
+         * 上下键移动光标：屏内只移光标，越界整页刷新。
+         * 下移翻页后光标项落在窗口顶部；上移翻页后落在渐隐线之上窗口的底部。
          */
         fun moveCursor(delta: Int) {
             if (programmes.isEmpty()) return
@@ -156,23 +181,25 @@ fun LeanbackClassicPanelEpgList(
             val target = selectedIndex + delta
             if (target !in programmes.indices) return
 
-            val range = fullyVisibleRange()
+            val range = cursorVisibleRange()
             if (range == null || target in range) {
                 selectedIndex = target
                 return
             }
 
-            val pageSize = max(1, range.last - range.first + 2)
-            if (programmes.size <= pageSize) {
-                selectedIndex = target
-                return
-            }
-
-            val newFirst = (if (delta > 0) target else target - pageSize + 1)
-                .coerceIn(0, max(0, programmes.size - pageSize))
-
             selectedIndex = target
-            coroutineScope.launch { listState.scrollToItem(newFirst) }
+            coroutineScope.launch {
+                if (delta > 0) {
+                    // 下翻：光标项置于窗口顶部，必然完整可见
+                    listState.scrollToItem(target)
+                } else {
+                    // 上翻：光标项置于渐隐线之上窗口的底部，保留上方节目上下文
+                    val pageSize = (cursorVisibleRange()
+                        ?.let { it.last - it.first + 1 })?.coerceAtLeast(1) ?: 1
+                    listState.scrollToItem(max(0, target - pageSize + 1))
+                    ensureCursorAboveFade(target)
+                }
+            }
         }
 
         fun handleKeyEvent(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
