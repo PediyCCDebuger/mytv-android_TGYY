@@ -16,6 +16,7 @@ import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.utils.SP
@@ -85,6 +86,10 @@ class LeanbackMainContentState(
         }
 
         videoPlayerState.onError {
+            // 回看播放中出错不换源：换源会静默切回直播（isCatchup 变 false），
+            // 用户按一次返回键就会直接退出 APP；回看的错误由播放器 IO 重试自愈。
+            if (videoPlayerState.isCatchup) return@onError
+
             if (_currentIptvUrlIdx < _currentIptv.urlList.size - 1) {
                 changeCurrentIptv(_currentIptv, _currentIptvUrlIdx + 1)
             }
@@ -182,6 +187,40 @@ class LeanbackMainContentState(
 
         log.d("回看${iptv.name}: $url")
         videoPlayerState.prepare(url)
+    }
+
+    /** 退出回看，回到当前频道的直播 */
+    fun exitCatchup() {
+        LeanbackToastState.I.showToast("已退出回放")
+        changeCurrentIptv(_currentIptv, _currentIptvUrlIdx)
+    }
+
+    /** 上一次按返回键的时间：用于回看的「再按一次返回」确认 */
+    private var catchupBackAt = 0L
+
+    /**
+     * 回看模式下按返回键：
+     * - 回看已播完：提示窗口内按一次返回直接回直播，超时后恢复「两次返回」确认；
+     * - 播放中：第一次提示，确认窗口内再按一次才退出回直播。
+     * 返回 true 表示已消费（处于回看模式），false 则交给上层正常处理。
+     */
+    fun handleCatchupBackPress(): Boolean {
+        if (!videoPlayerState.isCatchup) return false
+        val now = System.currentTimeMillis()
+        if (videoPlayerState.isCatchupEnded &&
+            now - videoPlayerState.catchupEndedAt < Constants.CATCHUP_ENDED_EXIT_WINDOW
+        ) {
+            exitCatchup()
+            return true
+        }
+        if (now - catchupBackAt < Constants.CATCHUP_EXIT_CONFIRM_WINDOW) {
+            catchupBackAt = 0L
+            exitCatchup()
+        } else {
+            catchupBackAt = now
+            LeanbackToastState.I.showToast("再按一次返回键退出回放")
+        }
+        return true
     }
 }
 

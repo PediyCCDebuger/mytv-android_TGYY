@@ -16,24 +16,40 @@ import kotlin.math.absoluteValue
 fun Modifier.handleLeanbackKeyEvents(
     onKeyTap: Map<Int, () -> Unit> = emptyMap(),
     onKeyLongTap: Map<Int, () -> Unit> = emptyMap(),
+    onKeyRepeat: Map<Int, () -> Unit> = emptyMap(),
 ): Modifier {
     val keyDownMap = mutableMapOf<Int, Boolean>()
+    val lastRepeatAt = mutableMapOf<Int, Long>()
 
     return onPreviewKeyEvent {
+        val code = it.nativeKeyEvent.keyCode
         when (it.nativeKeyEvent.action) {
             KeyEvent.ACTION_DOWN -> {
                 if (it.nativeKeyEvent.repeatCount == 0) {
-                    keyDownMap[it.nativeKeyEvent.keyCode] = true
-                } else if (it.nativeKeyEvent.repeatCount == 1) {
-                    keyDownMap.remove(it.nativeKeyEvent.keyCode)
-                    onKeyLongTap[it.nativeKeyEvent.keyCode]?.invoke()
+                    keyDownMap[code] = true
+                } else {
+                    if (it.nativeKeyEvent.repeatCount == 1) {
+                        keyDownMap.remove(code)
+                        onKeyLongTap[code]?.invoke()
+                    }
+                    // 按住不放：系统会以递增 repeatCount 连发 ACTION_DOWN，
+                    // 只对显式注册了连发处理的键触发（带最小间隔节流，
+                    // 避免 50ms 级的重复率把快进打成逐帧跳）。
+                    onKeyRepeat[code]?.let { handler ->
+                        val now = System.currentTimeMillis()
+                        if (now - (lastRepeatAt[code] ?: 0L) >= 160) {
+                            lastRepeatAt[code] = now
+                            handler()
+                        }
+                    }
                 }
             }
 
             KeyEvent.ACTION_UP -> {
-                if (keyDownMap[it.nativeKeyEvent.keyCode] == true) {
-                    keyDownMap.remove(it.nativeKeyEvent.keyCode)
-                    onKeyTap[it.nativeKeyEvent.keyCode]?.invoke()
+                lastRepeatAt.remove(code)
+                if (keyDownMap[code] == true) {
+                    keyDownMap.remove(code)
+                    onKeyTap[code]?.invoke()
                 }
             }
         }
@@ -94,8 +110,10 @@ fun Modifier.handleLeanbackKeyEvents(
     key: Any = Unit,
     onLeft: () -> Unit = {},
     onLongLeft: () -> Unit = {},
+    onRepeatLeft: () -> Unit = {},
     onRight: () -> Unit = {},
     onLongRight: () -> Unit = {},
+    onRepeatRight: () -> Unit = {},
     onUp: () -> Unit = {},
     onLongUp: () -> Unit = {},
     onDown: () -> Unit = {},
@@ -153,6 +171,10 @@ fun Modifier.handleLeanbackKeyEvents(
         KeyEvent.KEYCODE_ENTER to onLongSelect,
         KeyEvent.KEYCODE_NUMPAD_ENTER to onLongSelect,
         KeyEvent.KEYCODE_DPAD_CENTER to onLongSelect,
+    ),
+    onKeyRepeat = mapOf(
+        KeyEvent.KEYCODE_DPAD_LEFT to onRepeatLeft,
+        KeyEvent.KEYCODE_DPAD_RIGHT to onRepeatRight,
     ),
 ).pointerInput(key) {
     detectTapGestures(

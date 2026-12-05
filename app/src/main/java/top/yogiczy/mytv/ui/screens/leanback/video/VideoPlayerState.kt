@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,10 +44,44 @@ class LeanbackVideoPlayerState(
     /** 元数据 */
     var metadata by mutableStateOf(LeanbackVideoPlayer.Metadata())
 
+    /** 当前是否处于回看（VOD）播放：播放地址带 playseek 参数 */
+    var isCatchup by mutableStateOf(false)
+        private set
+
+    /** 回看是否已播放到结尾（画面停在最后一帧） */
+    var isCatchupEnded by mutableStateOf(false)
+        private set
+
+    /** 回看播完的时刻：返回键「按一次直接回直播」窗口的起点 */
+    var catchupEndedAt by mutableLongStateOf(0L)
+        private set
+
+    /** 当前播放位置（毫秒） */
+    var positionMs by mutableLongStateOf(-1L)
+        private set
+
+    /** 媒体总时长（毫秒），回看时为节目时长 */
+    var durationMs by mutableLongStateOf(0L)
+        private set
+
+    /** 回看是否处于暂停状态 */
+    var paused by mutableStateOf(false)
+        private set
+
+    /** 控制条显示信号：seek/暂停等操作 +1，控制条据此弹出并刷新自动隐藏计时 */
+    var controlSignal by mutableIntStateOf(0)
+        private set
+
     fun prepare(url: String) {
         error = null
         hasFirstFrame = false
         prepareStartedAt = System.currentTimeMillis()
+        isCatchup = url.contains("playseek=")
+        isCatchupEnded = false
+        catchupEndedAt = 0L
+        paused = false
+        positionMs = -1L
+        durationMs = 0L
         instance.prepare(url)
     }
 
@@ -56,6 +91,30 @@ class LeanbackVideoPlayerState(
 
     fun pause() {
         instance.pause()
+    }
+
+    /** 回看 暂停/恢复（切换播放状态） */
+    fun togglePause() {
+        if (!isCatchup) return
+        if (paused) {
+            instance.play()
+            paused = false
+        } else {
+            instance.pause()
+            paused = true
+        }
+        controlSignal += 1
+    }
+
+    /** 回看 快进/快退：相对当前位置跳转 [deltaMs]（负数后退） */
+    fun seekBy(deltaMs: Long) {
+        if (!isCatchup) return
+        val duration = instance.duration()
+        val max = if (duration > 0) duration else Long.MAX_VALUE
+        val target = (instance.currentPositionMs() + deltaMs).coerceIn(0L, max)
+        instance.seekTo(target)
+        positionMs = target
+        controlSignal += 1
     }
 
     fun setVideoSurfaceView(surfaceView: SurfaceView) {
@@ -102,6 +161,17 @@ class LeanbackVideoPlayerState(
         instance.onPrepared { }
         instance.onMetadata { metadata = it }
         instance.onCutoff { onCutoffListeners.forEach { it.invoke() } }
+        instance.onEnded {
+            // 只对回看有意义（直播理论上不会走到媒体末尾）
+            if (isCatchup && !isCatchupEnded) {
+                isCatchupEnded = true
+                catchupEndedAt = System.currentTimeMillis()
+            }
+        }
+        instance.onPosition { pos ->
+            positionMs = pos
+            durationMs = instance.duration()
+        }
     }
 
     fun release() {

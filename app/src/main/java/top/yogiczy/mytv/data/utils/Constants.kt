@@ -28,7 +28,7 @@ object Constants {
      * 节目单XML地址
      */
     // 默认节目单：覆盖央视/卫视等国内频道；与 M3uIptvParser 用 tvg-id 匹配 display-name
-    const val EPG_XML_URL = "https://epg.136605.xyz/3days.xml.gz"
+    const val EPG_XML_URL = "https://epg.136605.xyz/9days.xml.gz"
 
     /**
      * 节目单刷新时间阈值（小时）
@@ -85,6 +85,22 @@ object Constants {
      * 播放器加载超时
      */
     const val VIDEO_PLAYER_LOAD_TIMEOUT = 1000L * 30 // 30秒：内核冷拉最长15s+3次IO重试约9s，20s会误弹播放失败
+
+    /**
+     * 回看 快进/快退步长可选值（毫秒），设置页循环切换
+     */
+    val VIDEO_PLAYER_SEEK_STEP_OPTIONS = listOf(1000L, 3000L, 5000L, 10000L, 15000L, 30000L, 60000L)
+
+    /**
+     * 回看 退出确认窗口（毫秒）：第一次按返回键提示后，窗口内再按一次才真正退出
+     */
+    const val CATCHUP_EXIT_CONFIRM_WINDOW = 3000L
+
+    /**
+     * 回看播完后的「按一次返回键直接回直播」窗口（毫秒）：
+     * 超时未按则恢复「两次返回键退出」的确认逻辑
+     */
+    const val CATCHUP_ENDED_EXIT_WINDOW = 1000L * 8
 
     /**
      * 界面 超时未操作自动关闭界面

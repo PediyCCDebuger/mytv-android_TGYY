@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.ui.screens.leanback.main.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -16,6 +17,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -44,6 +46,7 @@ import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsViewModel
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.update.LeanbackUpdateScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoScreen
+import top.yogiczy.mytv.ui.screens.leanback.video.components.LeanbackCatchupControlScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.utils.CatchupSupport
 import top.yogiczy.mytv.ui.utils.ReservationStore
@@ -130,6 +133,18 @@ fun LeanbackMainContent(
         }
     }
 
+    // 焦点丢失时的返回键兜底：onPreviewKeyEvent 只在焦点位于本界面子树内时才触发，
+    // 一旦焦点悬空（如从节目单点选回看后面板关闭、焦点尚未恢复），Back 键会绕过
+    // Compose 直接走系统返回，导致一次返回就退出 APP。BackHandler 走
+    // OnBackPressedDispatcher，与焦点无关；焦点正常时按键会先被下面的预览拦截消费，
+    // 不会走到这里，两条路径互不冲突。
+    BackHandler {
+        if (mainContentState.isPanelVisible) mainContentState.isPanelVisible = false
+        else if (mainContentState.isSettingsVisible) mainContentState.isSettingsVisible = false
+        else if (mainContentState.isQuickPanelVisible) mainContentState.isQuickPanelVisible = false
+        else if (!mainContentState.handleCatchupBackPress()) onBackPressed()
+    }
+
     LeanbackBackPressHandledArea(
         modifier = modifier,
         onBackPressed = {
@@ -137,13 +152,12 @@ fun LeanbackMainContent(
             else if (mainContentState.isSettingsVisible) mainContentState.isSettingsVisible = false
             else if (mainContentState.isQuickPanelVisible) mainContentState.isQuickPanelVisible =
                 false
-            else onBackPressed()
+            else if (!mainContentState.handleCatchupBackPress()) onBackPressed()
         },
     ) {
         LeanbackVideoScreen(
             state = videoPlayerState,
             showMetadataProvider = { settingsViewModel.debugShowVideoPlayerMetadata },
-            loadingTitleProvider = { mainContentState.currentIptv.name },
             modifier = Modifier
                 .focusRequester(focusRequester)
                 .focusable()
@@ -157,22 +171,43 @@ fun LeanbackMainContent(
                         else mainContentState.changeCurrentIptvToNext()
                     },
                     onLeft = {
-                        if (mainContentState.currentIptv.urlList.size > 1) {
+                        // 回看：左右键快退/快进；直播仍为多源切换
+                        if (videoPlayerState.isCatchup) {
+                            videoPlayerState.seekBy(-SP.videoPlayerSeekStepMs)
+                        } else if (mainContentState.currentIptv.urlList.size > 1) {
                             mainContentState.changeCurrentIptv(
                                 iptv = mainContentState.currentIptv,
                                 urlIdx = mainContentState.currentIptvUrlIdx - 1,
                             )
                         }
                     },
+                    onRepeatLeft = {
+                        // 按住不放连续快退（仅回看；直播不受影响）
+                        if (videoPlayerState.isCatchup) {
+                            videoPlayerState.seekBy(-SP.videoPlayerSeekStepMs)
+                        }
+                    },
                     onRight = {
-                        if (mainContentState.currentIptv.urlList.size > 1) {
+                        if (videoPlayerState.isCatchup) {
+                            videoPlayerState.seekBy(SP.videoPlayerSeekStepMs)
+                        } else if (mainContentState.currentIptv.urlList.size > 1) {
                             mainContentState.changeCurrentIptv(
                                 iptv = mainContentState.currentIptv,
                                 urlIdx = mainContentState.currentIptvUrlIdx + 1,
                             )
                         }
                     },
-                    onSelect = { mainContentState.isPanelVisible = true },
+                    onRepeatRight = {
+                        // 按住不放连续快进（仅回看；直播不受影响）
+                        if (videoPlayerState.isCatchup) {
+                            videoPlayerState.seekBy(SP.videoPlayerSeekStepMs)
+                        }
+                    },
+                    onSelect = {
+                        // 回看：确认键暂停/恢复；直播仍是弹出频道列表
+                        if (videoPlayerState.isCatchup) videoPlayerState.togglePause()
+                        else mainContentState.isPanelVisible = true
+                    },
                     onLongSelect = { mainContentState.isQuickPanelVisible = true },
                     onSettings = { mainContentState.isQuickPanelVisible = true },
                     onNumber = {
@@ -353,6 +388,19 @@ fun LeanbackMainContent(
                 )
             }
         }
+
+        // 回看播完：提示一次，控制条保持显示（窗口内按一次返回键直接回直播）
+        LaunchedEffect(videoPlayerState.isCatchupEnded) {
+            if (videoPlayerState.isCatchupEnded) {
+                LeanbackToastState.I.showToast("回看结束，按返回键返回直播")
+            }
+        }
+
+        // 回看控制条：快进/快退/暂停后弹出，屏幕下方
+        LeanbackCatchupControlScreen(
+            videoPlayerState = videoPlayerState,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
 
         LeanbackVisible({ mainContentState.isQuickPanelVisible && !mainContentState.isSettingsVisible }) {
             LeanbackQuickPanelScreen(

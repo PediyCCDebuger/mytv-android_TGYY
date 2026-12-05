@@ -2063,6 +2063,20 @@ def proxy_ts_token (url :str ):
     if query and '='not in query :
         return query 
     return None 
+def _seg_stable_key (real_url :str )->str :
+    """分片稳定缓存键：上游每次刷新会给同一分片换签名 URL（实测同一路径
+    每轮 query 全变），按完整 URL 做缓存键必然 miss，同一片内容被反复
+    拉取——既拖慢播放又加深上游限流。分片路径（含文件名序号）在会话内
+    是内容稳定标识（官方 v20261203 stable segment key 同款思路）；
+    拿不到稳定路径时退回完整 URL。键带 hostname 防跨频道/节点串味。"""
+    try :
+        _p =urllib .parse .urlsplit (real_url )
+        _m =re .search (r'/([^/?#]+\.ts)$',_p .path ,re .IGNORECASE )
+        if _m :
+            return (_p .hostname or '')+'/'+_m .group (1 )
+    except Exception :
+        pass 
+    return real_url 
 def decode_proxy_ts_url (token :str )->str :
     padded =token +'='*(-len (token )%4 )
     try :
@@ -2760,12 +2774,12 @@ BK_SIGN_VIA ='py'
 # 取址实际使用的地址族（'4'/'6'/''=自动）。拉取必须与取址同族，
 # 上游会把播放签权绑定到取址源地址族，错配必 403。默认 IPv4，兼容性最好。
 _BK_SIGN_FAMILY =['4']
-def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family =''):
+def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family ='' ,playbacktime =0 ):
     if _bk_soft_limited ():
         raise YsptpError (f'上游暂不可用，{_bk_soft_limit_left ()} 秒后自动重试')
     _bk_sign_gate ()
     t =_ckey (channel_id )
-    q =urllib .parse .urlencode ({'atime':'120','livepid':live_pid ,'cnlid':channel_id ,'appVer':_CK_APPVER ,'app_version':'300090','caplv':'1','cmd':'2','defn':defn ,'device':'iPhone','encryptVer':'4.2','getpreviewinfo':'0','hevclv':'0','lang':'zh-Hans_CN','livequeue':'0','logintype':'1','nettype':'1','newnettype':'1','newplatform':str (_CK_PLATFORM ),'platform':str (_CK_PLATFORM ),'sdtfrom':'v3021','spacode':'23','spaudio':'1','spdemuxer':'6','spdrm':'2','spdynamicrange':'1','spflv':'1','spflvaudio':'1','sphdrfps':'60','sphttps':'1','spvcode':_BK_H264 ,'spvideo':'4','stream':'1','system':'1','sysver':'ios18.2.1','uhd_flag':'0','cKey':t ['cKey'],'guid':t ['guid'],'fntick':str (t ['ts']),'flowid':t ['flowId'],'playbacktime':'0'})
+    q =urllib .parse .urlencode ({'atime':'120','livepid':live_pid ,'cnlid':channel_id ,'appVer':_CK_APPVER ,'app_version':'300090','caplv':'1','cmd':'2','defn':defn ,'device':'iPhone','encryptVer':'4.2','getpreviewinfo':'0','hevclv':'0','lang':'zh-Hans_CN','livequeue':'0','logintype':'1','nettype':'1','newnettype':'1','newplatform':str (_CK_PLATFORM ),'platform':str (_CK_PLATFORM ),'sdtfrom':'v3021','spacode':'23','spaudio':'1','spdemuxer':'6','spdrm':'2','spdynamicrange':'1','spflv':'1','spflvaudio':'1','sphdrfps':'60','sphttps':'1','spvcode':_BK_H264 ,'spvideo':'4','stream':'1','system':'1','sysver':'ios18.2.1','uhd_flag':'0','cKey':t ['cKey'],'guid':t ['guid'],'fntick':str (t ['ts']),'flowid':t ['flowId'],'playbacktime':str (int (playbacktime ))})
     url ='https://bkliveinfo.ysp.cctv.cn/?'+q 
     _bk_diag_set (url =url )
     hdrs ={'User-Agent':'qqlive','Accept':'application/json'}
@@ -2847,24 +2861,33 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family =''):
     # 也就是说带 `bk` 前缀的是「备用」地址，对播放器是死的。原实现把 bklive-
     # 排在最前面，等于每次刷新都先撞一遍死地址，白耗一轮还可能被风控记一次失败。
     urls .sort (key =_bk_url_rank )
-    return urls 
-def bk_urls_direct_safe (channel_id ,live_pid ,defn ='fhd',max_try =2 ,family =''):
+    # 取址响应里的 http_header 携带本次播放的鉴权 UID。上游会把它与签发的
+    # 播放地址绑定，拉取 m3u8 时必须原样带上，否则「取址成功、列表 403」。
+    # 旧实现直接丢弃这个字段，只用固定 UA/Referer，卫视因此在两族上都被拒。
+    rh ={}
+    supplied =p .get ('http_header')
+    if isinstance (supplied ,dict ):
+        for k ,v in supplied .items ():
+            if k .lower ()not in ('user-agent',)and isinstance (v ,str )and v and v .isascii ()and v .isprintable ():
+                rh [k ]=header_value_clean (v )
+    return urls ,rh 
+def bk_urls_direct_safe (channel_id ,live_pid ,defn ='fhd',max_try =2 ,family ='' ,playbacktime =0 ):
     """移动端：bkliveinfo 约 1/3 概率只返回 hlsliveali/liveten 节点，
     这类节点要求 APPID/APPSIGN/APPRANDOMSTR 鉴权头；移动端没有对应的设备签名头缓存，
     /proxy.ts 转发会报 missing cached signed playback headers -> 500，
     播放器裸连这类节点又必 403 -> 频道彻底播不了。
     dtocnc 节点可裸连（实测 206），故反复换取直到拿到可裸连节点组。
     带上限避免上游持续只给鉴权节点时死循环；实在拿不到就原样返回。"""
-    urls =bk_playurls (channel_id ,live_pid ,defn ,family =family )
+    urls ,hdrs =bk_playurls (channel_id ,live_pid ,defn ,family =family ,playbacktime =playbacktime )
     for _ in range (max_try ):
         hosts =[urllib .parse .urlsplit (u ).hostname or '' for u in urls ]
         if hosts and not all (live_playback_host_needs_signed_headers (h )for h in hosts ):
-            return urls
-        urls =bk_playurls (channel_id ,live_pid ,defn ,family =family )
-    return urls
-def _probe_fetch (url ,via ,timeout =6.0 ,family =''):
+            return urls ,hdrs 
+        urls ,hdrs =bk_playurls (channel_id ,live_pid ,defn ,family =family ,playbacktime =playbacktime )
+    return urls ,hdrs 
+def _probe_fetch (url ,via ,timeout =6.0 ,family ='' ,headers =None ):
     """按指定 TLS 栈拉一次，返回 {status,elapsed_ms,body_head}。"""
-    hdrs ={'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'}
+    hdrs =dict (headers )if headers else {'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'}
     t0 =time .time ()
     out ={'via':via ,'host':url_host (url )}
     if via =='java':
@@ -2896,15 +2919,19 @@ def _probe_round (sid ,pid ,defn ,sign_via ,family =''):
     """取址一次 → 立即用两条栈各拉一次，返回整轮记录。"""
     rep ={'sign':sign_via ,'family':family }
     try :
-        urls =bk_playurls (sid ,pid ,defn ,via =sign_via ,family =family )
+        urls ,hdrs =bk_playurls (sid ,pid ,defn ,via =sign_via ,family =family )
     except Exception as e :
         rep ['error']=str (e )[:100 ]
         return rep 
     rep ['urls']=[url_host (u )for u in urls ]
     rep ['info']=_bk_diag_get ('info',{})
+    fetch_hdrs =dict (hdrs )
+    fetch_hdrs .setdefault ('User-Agent','qqlive')
+    fetch_hdrs .setdefault ('Referer','https://live.cctv.cn/')
+    fetch_hdrs .setdefault ('Accept','*/*')
     res =[]
     for u in urls [:4 ]:
-        res .append ({'host':url_host (u ),'java':_probe_fetch (u ,'java')['status']})
+        res .append ({'host':url_host (u ),'java':_probe_fetch (u ,'java' ,headers =fetch_hdrs )['status']})
     rep ['fetch']=res 
     return rep 
 def fetch_abs_playlist (url ,depth =0 ,headers :dict |None =None ,timeout :float =8.0 ,family =''):
@@ -3330,7 +3357,9 @@ BACKEND_CHANNELS ={
 TRUE_4K_CHANNELS ={'cctv4k','cctv8k','cctv164k'}
 active_backend_channels =set (BACKEND_CHANNELS )
 TIMESHIFT_SUPPORTED ={
-"cctv1","cctv2","cctv3","cctv4","cctv5","cctv5p","cctv6","cctv7","cctv8","cctv9","cctv10","cctv13","cctv8k",
+"cctv1","cctv2","cctv3","cctv4","cctv5","cctv5p","cctv6","cctv7","cctv8","cctv9","cctv10",
+"cctv11","cctv12","cctv13","cctv14","cctv15","cctv16","cctv164k","cctv17","cctv4k","cctv8k",
+"cctvfyjc","cctvdyjc","cctvhjjc",
 "cgtn","cgtnfr","cgtnru","cgtnar","cgtnes","cgtndoc","cetv1","guoxue",
 "bjws","jsws","dfws","zjws","hnws","hbws","gdws","gxws",
 "hljws","hainanws","cqws","szws","scws","henanws","dnws",
@@ -3413,6 +3442,382 @@ def parse_catchup_query (query_str :str )->tuple [int ,int ]|None :
             end_ts =max (start_ts +60 ,min (start_ts +7200 ,now ))
         return start_ts ,end_ts 
     return None 
+
+# ============================================================
+# BK 时移回看（精简移植自 v20261203）
+# ------------------------------------------------------------
+# 旧实现的回看走 JCE 设备协议时移，上游常返回空 m3u8（empty m3u8），
+# 表现为「列表里显示支持回看，一点就播不出来」。新版改用 bkliveinfo 的
+# playbacktime 参数直接取回看时段的 BK 线路，链路与直播同源，可用性高得多。
+# 这里只移植回看所需的最小集合：独立取址 -> 拉 m3u8 -> 裁到结束时间 ->
+# 分片改写为本机 /proxy.ts。分片代理沿用直播已验证的转发逻辑，不动直播链路。
+# 取址仍沿用项目的 _ckey 签名（与新版常量一致），保证真机环境可用。
+# ============================================================
+_BK_CU_LOCK =threading .Lock ()
+_BK_CU_CACHE =collections .OrderedDict ()  # (slug,start,end) -> {'url','headers','ts'}
+_BK_CU_CACHE_MAX =48 
+_BK_CU_CACHE_TTL =240.0 
+
+def _cu_pdt_ts (val :str )->float |None :
+    s =str (val or '').strip ()
+    if s .upper ().endswith ('Z'):
+        s =s [:-1 ]+'+00:00'
+    try :
+        dt =datetime .datetime .fromisoformat (s )
+        if dt .tzinfo is None :
+            dt =dt .replace (tzinfo =datetime .timezone (datetime .timedelta (hours =8 )))
+        return dt .timestamp ()
+    except Exception :
+        return None 
+
+def _cu_is_copyright_error (msg :str )->bool :
+    text =str (msg or '')
+    low =text .lower ()
+    return (('iretcode=12'in text )or ('iretcode=55'in text )or ('iretcode=57'in text )
+            or ('版权'in text )or ('chinadrm'in low )or ('sm4-cbc'in low ))
+
+def _cu_is_drm (playlist :str )->bool :
+    for line in str (playlist or '').splitlines ():
+        s =line .strip ()
+        if not s .startswith (('#EXT-X-KEY:','#EXT-X-SESSION-KEY:')):
+            continue 
+        up =s .upper ()
+        if ('METHOD=SM4-CBC'in up )or ('METHOD=SAMPLE-AES'in up )or ('URN:UUID:3D5E6D35-9B9A-41E8-B843-DD3C6E72C42C'in up ):
+            return True 
+    return False 
+
+def _cu_apply_endlist (playlist :str ,end_ts :int ,now :float )->str :
+    """已播完的时段：按 PDT 裁掉结束时间之后的分片并补 ENDLIST，
+    让播放器把它当成 VOD 播放而不是继续等直播窗口。"""
+    if end_ts >=now -60 :
+        return playlist 
+    header ,segments ,cur_tags ,cur_pdt ,in_segs =[] ,[] ,[] ,None ,False 
+    has_end =False 
+    for line in playlist .splitlines ():
+        s =line .strip ()
+        if s =='#EXT-X-ENDLIST':
+            has_end =True 
+            continue 
+        if s .startswith ('#EXT-X-PROGRAM-DATE-TIME:'):
+            in_segs =True 
+            cur_pdt =_cu_pdt_ts (s .split (':',1 )[1 ])
+            cur_tags .append (line )
+            continue 
+        if s .startswith (('#EXTINF:','#EXT-X-DISCONTINUITY','#EXT-X-KEY:','#EXT-X-MAP:','#EXT-X-BYTERANGE:')):
+            in_segs =True 
+            cur_tags .append (line )
+            continue 
+        if s and not s .startswith ('#'):
+            in_segs =True 
+            cur_tags .append (line )
+            segments .append ((cur_pdt ,cur_tags ))
+            cur_tags ,cur_pdt =[] ,None 
+            continue 
+        (header if not in_segs else cur_tags ).append (line )
+    if not segments or not any (p is not None for p ,_ in segments ):
+        return playlist 
+    kept ,max_pdt ,reached ,kept_n =[] ,None ,False ,0 
+    for pdt ,seg_lines in segments :
+        if pdt is not None and pdt >end_ts :
+            reached =True 
+            break 
+        kept .extend (seg_lines )
+        kept_n +=1 
+        if pdt is not None :
+            max_pdt =pdt 
+    if kept_n ==0 :
+        return playlist 
+    if max_pdt is not None and max_pdt >=end_ts -10 :
+        reached =True 
+    if not reached and not has_end :
+        return playlist 
+    out =header +kept 
+    if reached or has_end :
+        out .append ('#EXT-X-ENDLIST')
+    return '\n'.join (out )+('\n'if playlist .endswith ('\n')else '')
+
+def _cu_take_urls (channel_id ,live_pid ,defn ,playbacktime ,family ):
+    """带 playbacktime 取 bkliveinfo 地址。返回 (urls, headers)。
+    只取网络与解析，不触碰直播用的 _BK_SIGN_FAMILY / 限流状态。"""
+    _bk_sign_gate ()
+    t =_ckey (channel_id )
+    q =urllib .parse .urlencode ({'atime':'120','livepid':live_pid ,'cnlid':channel_id ,'appVer':_CK_APPVER ,'app_version':'300090','caplv':'1','cmd':'2','defn':defn ,'device':'iPhone','encryptVer':'4.2','getpreviewinfo':'0','hevclv':'0','lang':'zh-Hans_CN','livequeue':'0','logintype':'1','nettype':'1','newnettype':'1','newplatform':str (_CK_PLATFORM ),'platform':str (_CK_PLATFORM ),'sdtfrom':'v3021','spacode':'23','spaudio':'1','spdemuxer':'6','spdrm':'2','spdynamicrange':'1','spflv':'1','spflvaudio':'1','sphdrfps':'60','sphttps':'1','spvcode':_BK_H264 ,'spvideo':'4','stream':'1','system':'1','sysver':'ios18.2.1','uhd_flag':'0','cKey':t ['cKey'],'guid':t ['guid'],'fntick':str (t ['ts']),'flowid':t ['flowId'],'playbacktime':str (int (playbacktime ))})
+    url ='https://bkliveinfo.ysp.cctv.cn/?'+q 
+    hdrs ={'User-Agent':'qqlive','Accept':'application/json'}
+    body =None 
+    use_fam =family or ''
+    if _java_http ()is not None :
+        try :
+            body ,_ =_java_fetch_text (url ,hdrs ,7.0 ,use_fam )
+            if body :
+                _BK_SIGN_FAMILY [0 ]=use_fam or '4' 
+        except Exception :
+            body =None 
+    if not body :
+        try :
+            req =urllib .request .Request (url ,headers =hdrs )
+            with urllib .request .urlopen (req ,timeout =7 )as r :
+                body =r .read ().decode ('utf-8','replace')
+            # urllib 不暴露实际族，拉取端回到自动选择以免签权族错配
+            _BK_SIGN_FAMILY [0 ]=''
+        except Exception :
+            body =None 
+    if not body :
+        raise RuntimeError ('回看取址失败：两条栈均未返回内容')
+    p =json .loads (body )
+    code =int (p .get ('iretcode',-1 ))
+    if code !=0 :
+        log (f'[{channel_id}] 回看取址 iretcode={code} {p.get("errinfo","")}',min_interval =5.0 )
+        raise RuntimeError ('iretcode=%s %s'%(code ,p .get ('errinfo','')))
+    urls =[]
+    if p .get ('playurl'):
+        urls .append (p ['playurl'])
+    bu =p .get ('backurl_list')or p .get ('backurlList')or p .get ('backurl')
+    if isinstance (bu ,list ):
+        for it in bu :
+            urls .append (it if isinstance (it ,str )else (it .get ('url')or it .get ('playurl')or ''))
+    elif isinstance (bu ,str ):
+        urls +=[x for x in re .split ('[;,]',bu )if x .strip ()]
+    urls =[u for u in dict .fromkeys (urls )if u and '.cctv.'in u ]
+    if not urls :
+        raise RuntimeError ('回看取址无可用 playurl')
+    urls .sort (key =_bk_url_rank )
+    rh ={}
+    supplied =p .get ('http_header')
+    if isinstance (supplied ,dict ):
+        for k ,v in supplied .items ():
+            if k .lower ()not in ('uid','user-agent')and isinstance (v ,str )and v and v .isascii ()and v .isprintable ():
+                rh [k ]=header_value_clean (v )
+    return urls ,rh 
+
+def _cu_resolve (ch ,playback_ts ,family ):
+    """取址 -> 拉列表，返回可代理的 {url, headers, playlist}。"""
+    deadline =time .monotonic ()+12.0 
+    last_err ='bk catchup unavailable'
+    for _round in range (4 ):
+        if _round >0 and time .monotonic ()>=deadline :
+            break 
+        try :
+            urls ,hdrs =_cu_take_urls (ch .sid ,ch .pid ,ch .defn ,playback_ts ,family )
+        except Exception as e :
+            if _cu_is_copyright_error (str (e )):
+                raise 
+            last_err =f'{type (e ).__name__ }: {e }'
+            time .sleep (0.3 *(_round +1 ))
+            continue 
+        for cand in urls [:4 ]:
+            if time .monotonic ()>=deadline :
+                break 
+            try :
+                pl =fetch_abs_playlist (cand ,headers =hdrs ,timeout =4.0 )
+                if not pl .lstrip ().startswith ('#EXTM3U')or '#EXTINF:'not in pl :
+                    last_err ='invalid bk catchup playlist'
+                    continue 
+                if _cu_is_drm (pl ):
+                    raise RuntimeError ('ChinaDRM (SM4-CBC) 加密流暂不支持第三方解密')
+                return {'url':cand ,'headers':dict (hdrs ),'playlist':pl ,'ts':time .monotonic ()}
+            except urllib .error .HTTPError as e :
+                last_err =f'HTTPError: HTTP {e .code }'
+                if e .code in (403 ,404 ,451 )and _round <2 :
+                    break 
+            except Exception as e :
+                if _cu_is_copyright_error (str (e )):
+                    raise 
+                last_err =f'{type (e ).__name__ }: {e }'
+    log (f'[{ch.slug}] BK 回看取址/拉取失败: {last_err }',min_interval =5.0 )
+    raise RuntimeError (last_err )
+
+def _cu_first_seq_pdt (playlist ):
+    """从列表里取首个序号型分片的 (seq, pdt)，用于双点校准。"""
+    try :
+        pending_pdt =None 
+        for line in _rs_lines (playlist ):
+            s =line .strip ()
+            if s .startswith ('#EXT-X-PROGRAM-DATE-TIME:'):
+                pending_pdt =_cu_pdt_ts (s .split (':',1 )[1 ])
+                continue 
+            if s and not s .startswith ('#')and (s .startswith ('http://')or s .startswith ('https://')):
+                m =_CU_SEQ_SEG_RE .match (s )
+                if m and pending_pdt is not None :
+                    return (int (m .group (2 )),float (pending_pdt ))
+                pending_pdt =None 
+    except Exception :
+        pass 
+    return None 
+
+def fetch_bk_catchup_playlist (ch ,start_ts :int ,end_ts :int ):
+    """回看播放列表：取时段起点 -> 拉 BK 列表 -> 裁到结束时间 -> 分片走本机代理。"""
+    key =(ch .slug ,int (start_ts ),int (end_ts ))
+    now_mono =time .monotonic ()
+    with _BK_CU_LOCK :
+        item =_BK_CU_CACHE .get (key )
+        if item and now_mono -item ['ts']<_BK_CU_CACHE_TTL :
+            cached =dict (item )
+        else :
+            cached =None 
+            _BK_CU_CACHE .pop (key ,None )
+    if cached is not None :
+        try :
+            pl =fetch_abs_playlist (cached ['url'],headers =cached ['headers'],timeout =3.0 )
+            if pl .lstrip ().startswith ('#EXTM3U')and '#EXTINF:'in pl :
+                return _cu_render (ch ,pl ,end_ts ,start_ts ,cached .get ('calib'))
+        except Exception :
+            with _BK_CU_LOCK :
+                _BK_CU_CACHE .pop (key ,None )
+    res =_cu_resolve (ch ,start_ts ,_BK_SIGN_FAMILY [0 ])
+    # 双点校准：序号与时间的真实比例（约 5.2s/序号）和 5 片窗口的 EXTINF
+    # 中位数（5~9s）经常差 30% 以上，只按中位数推演会把 30 分钟节目少推
+    # 三分之一的分片，播放器放完列表就停在半路（表现为"放一会完全卡住"）。
+    # 官方新版同样做法：再取时段末尾一个点，用两点 seq/PDT 差分求真实比例。
+    calib =None 
+    try :
+        now_wall =int (time .time ())
+        end_probe =min (int (end_ts )-15 ,now_wall -15 )
+        if end_probe >=int (start_ts )+60 :
+            res_b =_cu_resolve (ch ,end_probe ,_BK_SIGN_FAMILY [0 ])
+            pa =_cu_first_seq_pdt (res ['playlist'])
+            pb =_cu_first_seq_pdt (res_b ['playlist'])
+            if pa and pb and pb [0 ]>pa [0 ]and (pb [1 ]-pa [1 ])>60 :
+                calib =(pb [1 ]-pa [1 ])/(pb [0 ]-pa [0 ])
+                if not (1.5 <=calib <=10.0 ):
+                    calib =None 
+    except Exception :
+        calib =None 
+    with _BK_CU_LOCK :
+        _BK_CU_CACHE [key ]={'url':res ['url'],'headers':res ['headers'],'ts':res ['ts'],'calib':calib }
+        _BK_CU_CACHE .move_to_end (key )
+        while len (_BK_CU_CACHE )>_BK_CU_CACHE_MAX :
+            _BK_CU_CACHE .popitem (last =False )
+    return _cu_render (ch ,res ['playlist'],end_ts ,start_ts ,calib )
+
+_CU_SEQ_SEG_RE =re .compile (r'^(.*?\d+-\d+-)(\d+)(\.ts(?:\?.*)?)$')
+def _cu_expand_seq (playlist ,end_ts ,start_ts =None ,calib =None ):
+    """时移接口每次只回一个约 5 片的滑动窗口，不足以覆盖一个节目。
+    若分片 URL 是「...-<seq>.ts」序号型且带 PDT，则按序号推演出覆盖到
+    end_ts 的完整分片列表；每片 URL 只替换序号、沿用同一套签名参数
+    （实测时移签名对后续序号同样有效），返回完整列表文本；不满足条件返回 None。
+    calib 为双点校准出的「每序号对应秒数」，比窗口内 EXTINF 中位数更接近真实。"""
+    try :
+        lines =_rs_lines (playlist )
+    except Exception :
+        return None 
+    # 解析出 (序号, 前缀, 后缀, 时长, pdt)，只保留序号型分片
+    entries =[]
+    prefix =suffix =None 
+    pending_dur ,pending_pdt =None ,None 
+    for line in lines :
+        s =line .strip ()
+        if s .startswith ('#EXTINF:'):
+            try :
+                pending_dur =float (s .split (':',1 )[1 ].split (',')[0 ])
+            except Exception :
+                pending_dur =None 
+            continue 
+        if s .startswith ('#EXT-X-PROGRAM-DATE-TIME:'):
+            pending_pdt =_cu_pdt_ts (s .split (':',1 )[1 ])
+            continue 
+        if s and not s .startswith ('#')and (s .startswith ('http://')or s .startswith ('https://')):
+            m =_CU_SEQ_SEG_RE .match (s )
+            if m :
+                entries .append ((int (m .group (2 )),m .group (1 ),m .group (3 ),pending_dur ,pending_pdt ))
+                if prefix is None :
+                    prefix ,suffix =m .group (1 ),m .group (3 )
+            pending_dur =pending_pdt =None 
+            continue 
+    if len (entries )<2 or prefix is None :
+        return None 
+    entries .sort (key =lambda e :e [0 ])
+    start_seq =entries [0 ][0 ]
+    # 每序号秒数：双点校准优先；无校准时退回 EXTINF 中位数。
+    # 注意序号步长恒为 1，但每片时长 5~9s 不等，中位数与真实的
+    # 「时间/序号」比例可差 30%+，会导致推演列表偏短（提前放完卡住）。
+    durs =sorted (e [3 ]for e in entries if e [3 ]and e [3 ]>0 )
+    avg_dur =durs [len (durs )//2 ]if durs else 5.0 
+    if calib :
+        avg_dur =float (calib )
+    start_pdt =next ((e [4 ]for e in entries if e [4 ]is not None ),None )
+    if not calib and not durs and start_pdt is not None :
+        pdt_durs =[e [4 ]for e in entries if e [4 ]is not None ]
+        if len (pdt_durs )>=2 :
+            span =pdt_durs [-1 ]-pdt_durs [0 ]
+            if span >0 :
+                avg_dur =max (1.5 ,min (10.0 ,span /(len (pdt_durs )-1 )))
+    # 推演到 end_ts。已播完时段 end_ts 固定；进行中时段以当前时刻为界。
+    target =float (end_ts )
+    if start_pdt is None :
+        return None 
+    span_sec =target -start_pdt 
+    if span_sec <=0 or span_sec >6 *3600 :
+        return None 
+    end_seq =start_seq +int (span_sec /avg_dur )
+    end_seq =min (start_seq +3600 ,max (entries [-1 ][0 ],end_seq ))
+    if end_seq <=entries [-1 ][0 ]:
+        return None 
+    # 上游回看窗口的首片常早于用户选择的节目起点（例如节目开始前几十秒的
+    # 广告）。若照单全收，播放器会从列表第一片播起，看起来像"回看没跳到节目"。
+    first_seq ,first_pdt =start_seq ,start_pdt 
+    if start_ts is not None :
+        try :
+            skip =int ((float (start_ts )-start_pdt )/avg_dur )
+            if 0 <skip <=30 :
+                first_seq =start_seq +skip 
+                first_pdt =start_pdt +skip *avg_dur 
+        except (TypeError ,ValueError ):
+            pass 
+    if first_seq >end_seq :
+        first_seq ,first_pdt =start_seq ,start_pdt 
+    origin =f'http://127.0.0.1:{server_port }'
+    known ={e [0 ]:e [3 ]for e in entries if e [3 ]and e [3 ]>0 }
+    out =[
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-PLAYLIST-TYPE:VOD',
+    '#EXT-X-TARGETDURATION:12',
+    f'#EXT-X-MEDIA-SEQUENCE:{first_seq }',
+    f'#EXT-X-PROGRAM-DATE-TIME:{datetime .datetime .fromtimestamp (first_pdt ).astimezone ().isoformat ()}',
+    ]
+    for seq in range (first_seq ,end_seq +1 ):
+        dur =known .get (seq ,avg_dur )
+        raw =f'{prefix }{seq }{suffix }'
+        tok =base64 .urlsafe_b64encode (raw .encode ('utf-8')).rstrip (b'=').decode ('ascii')
+        out .append (f'#EXTINF:{dur :.3f},')
+        out .append (f'{origin }/proxy.ts?={tok }')
+    out .append ('#EXT-X-ENDLIST')
+    log (f'[回看] 序号推演 {start_seq }->{end_seq } ({end_seq-start_seq+1 }片, 均长{avg_dur :.1f}s)',min_interval =20.0 )
+    return '\n'.join (out )+'\n'
+
+def _cu_render (ch ,playlist ,end_ts ,start_ts =None ,calib =None ):
+    origin =f'http://127.0.0.1:{server_port }'
+    # 先按原样代理一遍，拿到改写后的基础列表用于序号推演判定
+    out :list [str ]=[]
+    raw_segments :list [str ]=[]
+    for line in _rs_lines (playlist ):
+        s =line .strip ()
+        if s .startswith (('#EXT-X-KEY:','#EXT-X-MAP:'))and 'URI="'in line :
+            def _key_uri (m ):
+                u =m .group (2 )
+                au =urllib .parse .urljoin (origin ,u )
+                tok =base64 .urlsafe_b64encode (au .encode ('utf-8')).rstrip (b'=').decode ('ascii')
+                return m .group (1 )+f'{origin }/proxy.ts?={tok }'+m .group (3 )
+            out .append (re .sub (r'([:,]URI=")([^"]+)(")',_key_uri ,line ))
+            continue 
+        if s .startswith (('http://','https://'))and is_ts_url (s ):
+            tok =base64 .urlsafe_b64encode (s .encode ('utf-8')).rstrip (b'=').decode ('ascii')
+            origin_line =f'{origin }/proxy.ts?={tok }'
+            raw_segments .append (s )
+            out .append (origin_line if line ==s else line .replace (s ,origin_line ))
+            continue 
+        out .append (line )
+    base_text ='\n'.join (out )+'\n'
+    # 序号型时移流：上游只给 5 片滑动窗口，推演补齐到整个时段，避免播几秒就循环/2004
+    expanded =_cu_expand_seq (playlist ,end_ts ,start_ts ,calib )
+    if expanded is not None :
+        return expanded 
+    text =_cu_apply_endlist (base_text ,end_ts ,time .time ())
+    if '#EXT-X-PLAYLIST-TYPE:'not in text :
+        text =text .replace ('#EXTM3U','#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD',1 )
+    return text 
+
 _inflight_refresh :dict [str ,threading .Event ]={}
 _inflight_lock =threading .Lock ()
 def coalesce_refresh (slug :str ,refresh_fn ,timeout =None ):
@@ -3514,6 +3919,10 @@ class TsSegmentCache :
             'hit_rate':f"{round (self .hits /total *100 ,1 )}%"
             }
 global_ts_cache =TsSegmentCache (max_mb =200 )
+# 同 URL 分片的在途拉取登记（singleflight）：上游 CDN 不允许对同一分片
+# URL 并发请求，第二路会整体 403。预取线程与播放器并发拉同一片时必须合并。
+_TS_INFLIGHT :dict ={}
+_TS_INFLIGHT_LOCK =threading .Lock ()
 class ChannelDirectory :
     def __init__ (self ):
         self .lock =threading .Lock ()
@@ -3863,12 +4272,25 @@ def _bk_family_order ():
 _BK_403_UNTIL ={}
 _BK_403_COUNT ={}
 _BK_403_BACKOFF =(12.0 ,25.0 ,45.0 ,90.0 )
+# 直播取址被拒过的频道，短时间内直接按时移直播（带 20s 回看偏移）取址，
+# 避免每次切台都先撞 4 条 403 再回退，既慢又可能加深上游限制。
+# 记忆必须带过期时间：上游恢复后要能回到纯直播地址。
+_BK_TIMESHIFT_LIVE ={}
+_BK_TIMESHIFT_LIVE_TTL =1800.0 
+# 播放列表「不前进」检测：时移直播会话会被上游在创建几分钟后冻结——列表请求
+# 仍然 200「成功」，但窗口（MEDIA-SEQUENCE/PDT）不再前进，播放器播完这 20 多秒
+# 就停在最后一帧（画面静止），且因为每次都算成功，永远不会触发任何报错/换源。
+# 记录每频道最近一次列表标记与连续未前进次数，连续 3 次没变就判定会话已死，
+# 强制按「直播地址被拒」同款路径重建时移直播会话（重新签 playbacktime=now-20）。
+_BK_STALE_PL ={}
 def bk_refresh (ch ):
     # bk m3u8 URL 带 svrtime 签名，有效期极短（实测约 1-2 秒！），
     # 必须「生成后立即拉取」，绝不能缓存 URL 或在中间插入限流延迟，
     # 否则 URL 到你手里时已过期 -> 403。
     # 每轮都调 bk_playurls 拿全新地址，立刻用 curl/http.client 拉，全部地址都试。
     last_err =''
+    _rebuild_timeshift =False
+    bk_hdrs ={}
     # 频道级 403 退避：播放列表被上游连续拒绝时，播放器每秒的重试会变成
     # 「取址→403」风暴，既没用又可能延长限制窗口。这里直接挡住后续重试。
     gate =_BK_403_UNTIL .get (ch .slug ,0.0 )
@@ -3881,10 +4303,17 @@ def bk_refresh (ch ):
     for fam in _bk_family_order ():
         for attempt in range (2 ):
             try :
-                urls =bk_urls_direct_safe (ch .sid ,ch .pid ,ch .defn ,family =fam )
+                _pt =max (1 ,int (time .time ())-20 )if time .time ()<_BK_TIMESHIFT_LIVE .get (ch .slug ,0 )else 0 
+                urls ,bk_hdrs =bk_urls_direct_safe (ch .sid ,ch .pid ,ch .defn ,family =fam ,playbacktime =_pt )
             except Exception as e :
                 last_err ='playurls[IPv%s]: %s'%(fam ,e )
                 break
+            # 取址返回的 http_header（UID 等）必须与播放地址配套使用。
+            # 新版上游把它当作播放凭证的一部分，缺失时列表必 403，
+            # 且两条地址族都会中招，很容易被误判成 IP 被封。
+            pl_headers ={'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'}
+            for _hk ,_hv in (bk_hdrs or {}).items ():
+                pl_headers [_hk ]=_hv 
             if not urls :
                 last_err ='playurls[IPv%s]: empty'%fam
                 break
@@ -3903,7 +4332,7 @@ def bk_refresh (ch ):
                     # 拉取必须用**本次取址真正用的族**（fam）。以前这里读全局
                     # _BK_SIGN_FAMILY，一旦它停留在上一族的取值，就会出现
                     # 「取址 IPv6、拉取 IPv4」的错配，而错配必 403。
-                    pl ,_ =_http_fetch_text (u ,{'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'},8 ,family =fam )
+                    pl ,_ =_http_fetch_text (u ,pl_headers ,8 ,family =fam )
                 except Exception as e :
                     err_txt =str (e )
                     # 401/403/451 是上游明确拒绝，重试同一频道只会重复被拒；
@@ -3932,6 +4361,29 @@ def bk_refresh (ch ):
                     if not rejected :
                         rejected_all =False
                     continue
+                # 播放列表不前进检测（必须在 wrap 前对上游原文做标记）：
+                # 取 MEDIA-SEQUENCE + 首个 PDT 作为窗口标记，连续 3 次
+                # 与上次完全相同即判定时移会话已冻结，跳出本轮去重建取址。
+                _m_seq =_m_pdt =''
+                for _ln in pl .split ('\n')[:8 ]:
+                    if _ln .startswith ('#EXT-X-MEDIA-SEQUENCE:')and not _m_seq :
+                        _m_seq =_ln 
+                    elif _ln .startswith ('#EXT-X-PROGRAM-DATE-TIME:')and not _m_pdt :
+                        _m_pdt =_ln 
+                if _m_seq or _m_pdt :
+                    _marker =(_m_seq ,_m_pdt )
+                    _prev ,_cnt =_BK_STALE_PL .get (ch .slug ,('', 0 ))
+                    if _prev ==_marker :
+                        _cnt +=1 
+                    else :
+                        _cnt =0 
+                    _BK_STALE_PL [ch .slug ]=(_marker ,_cnt )
+                    if _cnt >=3 :
+                        _BK_STALE_PL .pop (ch .slug ,None )
+                        log (f'[{ch .slug }] 播放列表连续 {_cnt } 次不前进，时移会话疑似冻结，重建取址',min_interval =30.0 )
+                        last_err ='stale playlist: window not advancing'
+                        _rebuild_timeshift =True
+                        break
                 if MOBILE_BK_PRIMARY :
                     pl =wrap_bk_playlist_ts_urls (pl ,u )
                 with ch .lock :
@@ -3939,16 +4391,56 @@ def bk_refresh (ch ):
                     ch .last_error =''
                 _BK_403_UNTIL .pop (ch .slug ,None )
                 _BK_403_COUNT .pop (ch .slug ,None )
+                if not _pt :
+                    _BK_TIMESHIFT_LIVE .pop (ch .slug ,None )
+                    _BK_STALE_PL .pop (ch .slug ,None )
                 # 成功也记一行：否则日志里只有 403，看不出"什么时候恢复的"，
                 # 也没法和失败时间点对齐判断窗口长度。
                 log (f'[{ch .slug }] 1080p 播放列表就绪 (IPv{fam}, {len (pl )}B)',min_interval =5.0 )
                 return True
+            if _rebuild_timeshift :
+                break
             if urls and rejected_all :
                 for u in urls :
                     _bk_mark_host_rejected (u )
                 log (f'[{ch .slug }] IPv{fam} 出口的播放列表被上游拒绝，换地址族重试',min_interval =30.0 )
                 break
             # 非拒绝类失败（超时/断流）：同族再取一次新地址重试
+        if _rebuild_timeshift :
+            break
+    # 纯直播取址（playbacktime=0）签出的地址也可能被上游整体拒绝。
+    # 新版上游的做法是带一个很短的回看偏移重新取址，得到「时移直播」地址；
+    # 它与回看链路同源，取址/拉取规则一致，仍是直连，不是中转。
+    if _rebuild_timeshift or '403'in last_err or '401'in last_err or '451'in last_err :
+        if not _rebuild_timeshift :
+            log (f'[{ch .slug }] 直播地址被拒，尝试时移直播地址（回退偏移 20s）',min_interval =10.0 )
+        for fam in _bk_family_order ():
+            try :
+                ts_urls ,ts_hdrs =bk_urls_direct_safe (ch .sid ,ch .pid ,ch .defn ,family =fam ,playbacktime =max (1 ,int (time .time ())-20 ))
+            except Exception as e :
+                last_err ='timeshift playurls[IPv%s]: %s'%(fam ,str (e )[:60 ])
+                continue 
+            ts_pl_headers ={'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*'}
+            for _k ,_v in (ts_hdrs or {}).items ():
+                ts_pl_headers [_k ]=_v 
+            for u in ts_urls :
+                pl =None 
+                try :
+                    pl ,_ =_http_fetch_text (u ,ts_pl_headers ,8 ,family =fam )
+                except Exception as e :
+                    last_err ='timeshift fetch[IPv%s]: %s'%(fam ,str (e )[:60 ])
+                if not pl or '#EXTM3U'not in pl or '#EXTINF:'not in pl :
+                    continue 
+                if MOBILE_BK_PRIMARY :
+                    pl =wrap_bk_playlist_ts_urls (pl ,u )
+                with ch .lock :
+                    ch .bk_playlist =pl 
+                    ch .last_error =''
+                _BK_403_UNTIL .pop (ch .slug ,None )
+                _BK_403_COUNT .pop (ch .slug ,None )
+                _BK_TIMESHIFT_LIVE [ch .slug ]=time .time ()+_BK_TIMESHIFT_LIVE_TTL 
+                log (f'[{ch .slug }] 时移直播播放列表就绪 (IPv{fam}, {len (pl )}B)',min_interval =10.0 )
+                return True 
     ch .bk_urls =[]
     ch .bk_urls_time =0
     if '403'in last_err or '401'in last_err or '451'in last_err :
@@ -3960,6 +4452,9 @@ def bk_refresh (ch ):
         # 接入全局保护：短时间内多个不同频道都被拒，说明这个出口整体被限流，
         # 继续换频道试只会加深限制（实测拒绝会从个别频道扩散到整批卫视）。
         _bk_note_soft_limit (ch .slug )
+    # 失败留痕：之前只有播放器侧的 2004，网关侧看不出是哪一层失败、
+    # 有没有带上取址返回的鉴权头，定位只能靠猜。
+    log (f'[{ch .slug }] 取址/列表失败: {last_err [:100 ]} | 鉴权头={"有"if bk_hdrs else "无"} | 地址族序={_bk_family_order ()}',min_interval =5.0 )
     raise RuntimeError (last_err [:120 ]or 'bk playlist failed')
 def refresh_once (ch ,is_foreground :bool =False ,jce_only :bool =False ):
     try :
@@ -4006,16 +4501,73 @@ def refresh_once (ch ,is_foreground :bool =False ,jce_only :bool =False ):
         ch .last_fail_time =time .time ()
         log (f'[{ch .slug }] {defn_label (ch .defn )} 刷新异常: {ch .last_error }',min_interval =15.0 )
         return False 
+def _prefetch_channel_segments (ch ):
+    """把频道最新播放列表里的分片提前拉进 RAM 缓存（每频道单飞，不阻塞刷新循环）。
+
+    播放器取分片都带 Range，若无预取，每片都要在转发路径上现拉上游
+    （实测 2.6~3.5s/片，而片长仅 4s，播放器永远追不上实时 -> 画面静止；
+    真机链路上游截断更严重时每片更慢）。预取请求不带 Range，走转发路径
+    的缓存写入分支（含截断续传补全），播放器随后取片时直接命中 RAM 缓存。
+    """
+    def _run ():
+        try :
+            pl =getattr (ch ,'last_built_playlist','') or ''
+            if '/proxy.ts?=' not in pl :
+                return
+            # 播放器已离开该频道就不再白拉流量（后台刷新循环仍会跑，但不预取）
+            if time .time ()-ch .last_access >REFRESH_INTERVAL *2 :
+                return
+            tokens =re .findall (r'/proxy\.ts\?=([A-Za-z0-9]+)',pl )
+            if not tokens :
+                return
+            # 跳过列表末尾 2 片：时移滑动窗口里最年轻的上游可能还没写完，
+            # 立即拉会四族 403（播放器自然滞后从不踩这坑）。等下轮列表
+            # 刷新后它们变「成熟」再预取。
+            if len (tokens )>2 :
+                tokens =tokens [:-2 ]
+            _opener =urllib .request .build_opener (urllib .request .ProxyHandler ({}))
+            _pf_deadline =time .time ()+25.0
+            _pf_new =0
+            for tok in tokens :
+                if time .time ()>_pf_deadline :
+                    break
+                try :
+                    real_url =decode_proxy_ts_url (tok )
+                except Exception :
+                    continue
+                if global_ts_cache .get (_seg_stable_key (real_url ))is not None :
+                    continue
+                try :
+                    _r =_opener .open (f'http://127.0.0.1:{int (server_port )}/proxy.ts?={tok }',timeout =15 )
+                    _r .read ()
+                    _r .close ()
+                    _pf_new +=1
+                except Exception :
+                    pass
+                time .sleep (0.1)
+            if _pf_new :
+                log (f'[{ch .slug }] 分片预取 {_pf_new } 片入缓存',min_interval =30.0 )
+        except Exception :
+            pass
+    if getattr (ch ,'_prefetching',False ):
+        return
+    ch ._prefetching =True
+    def _fin ():
+        ch ._prefetching =False
+    _t =threading .Thread (target =lambda :(_run (),_fin ()),daemon =True )
+    _t .start ()
 def refresh_loop (ch ):
     log (f'[{ch .slug }] {defn_label (ch .defn )} 后台拉取启动 [{ch .mode }]',min_interval =10.0 )
     fails =0 
     if time .time ()-ch .last_ok <REFRESH_INTERVAL :
         build_playlist (ch ,holdback =True )
+        _prefetch_channel_segments (ch )
         time .sleep (REFRESH_INTERVAL )
     while time .time ()-ch .last_access <IDLE_TIMEOUT :
         ok =refresh_once (ch ,is_foreground =False )
         if ok :
             build_playlist (ch ,holdback =True )
+            _prefetch_channel_segments (ch )
         fails =0 if ok else fails +1 
         time .sleep (REFRESH_INTERVAL if fails <3 else 30 )
     log (f'[{ch .slug }] 空闲超时，已停止后台拉取',min_interval =10.0 )
@@ -4290,14 +4842,19 @@ class Handler (BaseHTTPRequestHandler ):
                 self ._send (400 ,'bad time\n',head_only =head_only )
                 return 
             t0 =time .time ()
-            deadline =t0 +3.0 
-            try :
-                catch_url =jce_timeshift_url (ch .pid ,ch .sid ,start_ts ,end_ts ,ch .defn ,
-                                              is_foreground =False ,cancel_check =lambda :time .time ()>deadline )
-                err =''
-            except Exception as e :
-                catch_url =''
-                err =('%s: %s'%(type (e ).__name__ ,e ))[:160 ]
+            catch_url =''
+            err =''
+            if slug in TIMESHIFT_SUPPORTED :
+                try :
+                    pl =fetch_bk_catchup_playlist (ch ,start_ts ,end_ts )
+                    # 真正可用：拿到列表且里面有分片
+                    catch_url ='ok'if ('#EXTINF:'in pl and '/proxy.ts?='in pl )else ''
+                    if not catch_url :
+                        err ='empty m3u8'
+                except Exception as e :
+                    err =('%s: %s'%(type (e ).__name__ ,e ))[:160 ]
+            else :
+                err ='该频道不在回看支持列表'
             payload ={'channel':slug ,'ok':bool (catch_url ),'error':err ,
                       'elapsed_ms':int ((time .time ()-t0 )*1000 )}
             self ._send (200 ,json .dumps (payload ,ensure_ascii =False )+'\n','application/json; charset=utf-8',head_only =head_only )
@@ -4310,6 +4867,10 @@ class Handler (BaseHTTPRequestHandler ):
             for _ln in list (global_log_ring )[-50 :]:
                 _s =_re_log .sub (r'\033\[[0-9;]*m','',str (_ln ))
                 _s =_re_log .sub (r'([0-9A-Fa-f ]{8}-[0-9A-Fa-f ]{4}-[0-9A-Fa-f ]{4}-[0-9A-Fa-f ]{4}-[0-9A-Fa-f ]{12}(?:-[A-Za-z0-9]+)?)','<GUID已隐藏>',_s )
+                # 日志页会显示在界面上，出口地址等网络信息一律留在本机文件里。
+                _s =_re_log .sub (r'\b(?:\d{1,3}\.){3}\d{1,3}\b','<地址已隐藏>',_s )
+                _s =_re_log .sub (r'\b(?:[0-9A-Fa-f]{1,4}:){3,}[0-9A-Fa-f:]+\b','<地址已隐藏>',_s )
+                _s =_re_log .sub (r'(?i)\bUID:[0-9a-f]{16,64}\b','UID:<已隐藏>',_s )
                 clean_lines .append (_s )
             log_data ={
             "count":len (global_log_ring ),
@@ -4428,8 +4989,8 @@ class Handler (BaseHTTPRequestHandler ):
                 self ._send (404 ,'unknown channel\n',head_only =head_only )
                 return 
             try :
-                urls =bk_playurls (ch .sid ,ch .pid ,defn or ch .defn ,via =via )
-                payload ={'channel':slug ,'via':via or BK_SIGN_VIA ,'ts':time .time (),'urls':urls ,'bkinfo_url':_bk_diag_get ('url','')or '' ,'info':_bk_diag_get ('info',{}),'keys':_bk_diag_get ('keys',[]),'small':_bk_diag_get ('small',{})}
+                urls ,hdrs =bk_playurls (ch .sid ,ch .pid ,defn or ch .defn ,via =via )
+                payload ={'channel':slug ,'via':via or BK_SIGN_VIA ,'ts':time .time (),'urls':urls ,'auth_header_keys':sorted (hdrs .keys ()),'bkinfo_url':_bk_diag_get ('url','')or '' ,'info':_bk_diag_get ('info',{}),'keys':_bk_diag_get ('keys',[]),'small':_bk_diag_get ('small',{})}
             except Exception as e :
                 payload ={'channel':slug ,'ts':time .time (),'error':str (e )[:200 ]}
             self ._send (200 ,json .dumps (payload ,ensure_ascii =False )+'\n','application/json',head_only =head_only )
@@ -4526,7 +5087,18 @@ class Handler (BaseHTTPRequestHandler ):
                 self ._send (400 ,f'{err }\n',head_only =head_only )
                 return 
             range_header =self .headers .get ('Range')
-            cached_item =global_ts_cache .get (real_url )if not range_header else None 
+            # 分片稳定键：签名 URL 每轮刷新都变，但同一分片内容不变。
+            # 缓存与在途合并都按稳定键走，跨签名的同内容请求才能命中。
+            _seg_ck =_seg_stable_key (real_url )
+            # Range: bytes=0- 是播放器取分片的标准形式，等价于「要完整分片」。
+            # 旧逻辑只要有 Range 就绕过缓存，导致 RAM 缓存对播放器完全无效：
+            # 每片都现拉上游 2.6~3.5s，片长只有 4s 的频道播放器永远追不上，
+            # 表现为画面永久静止（真机链路上游截断更严重时尤为明显）。
+            # 起点为 0 的开区间 Range 视同完整请求，允许命中缓存（以 200 完整体回）。
+            _range_from_zero =False 
+            if range_header :
+                _range_from_zero =bool (re .match (r'bytes\s*=\s*0-\s*$',range_header .strip (),re .IGNORECASE ))
+            cached_item =global_ts_cache .get (_seg_ck )if (not range_header or _range_from_zero )else None 
             if cached_item is not None :
                 cached_bytes ,cached_headers =cached_item 
                 try :
@@ -4541,6 +5113,46 @@ class Handler (BaseHTTPRequestHandler ):
                         self .wfile .write (cached_bytes )
                     return 
                 except (BrokenPipeError ,ConnectionResetError ):
+                    return 
+            # 同 URL 请求合并：已有在途拉取时，后来者等待其完成并直接读缓存，
+            # 避免对上游并发请求同一分片 URL（并发第二路会被 CDN 整体 403）。
+            _ts_owner =False 
+            with _TS_INFLIGHT_LOCK :
+                _ts_ev =_TS_INFLIGHT .get (_seg_ck )
+                if _ts_ev is None :
+                    _ts_ev =threading .Event ()
+                    _TS_INFLIGHT [_seg_ck ]=_ts_ev 
+                    _ts_owner =True 
+            if not _ts_owner :
+                _waited =_ts_ev .wait (timeout =12.0 )
+                _sf_item =global_ts_cache .get (_seg_ck )if _waited else None 
+                if _sf_item is not None :
+                    _sf_bytes ,_sf_headers =_sf_item 
+                    try :
+                        self .send_response (200 )
+                        for k ,v in _sf_headers .items ():
+                            self .send_header (k ,v )
+                        self .send_header ('X-Cache','HIT-RAM-WAIT')
+                        self .send_header ('Access-Control-Allow-Origin','*')
+                        self .send_header ('Cache-Control','public, max-age=300')
+                        self .end_headers ()
+                        if not head_only :
+                            self .wfile .write (_sf_bytes )
+                    except (BrokenPipeError ,ConnectionResetError ):
+                        pass 
+                    return 
+                if _waited :
+                    # 对方完成了但没入缓存（其拉取失败）：尝试接手再拉一次
+                    with _TS_INFLIGHT_LOCK :
+                        if _seg_ck not in _TS_INFLIGHT :
+                            _TS_INFLIGHT [_seg_ck ]=threading .Event ()
+                            _ts_owner =True 
+                if not _ts_owner :
+                    # 对方仍在拉（等待超时）：宁可让播放器立即重试，也不触发上游 403
+                    try :
+                        self .send_error (502 ,'ts inflight conflict')
+                    except Exception :
+                        pass 
                     return 
             try :
                 playback_headers =resolver .playback_headers_for_ts_url (real_url )if resolver else {}
@@ -4614,6 +5226,7 @@ class Handler (BaseHTTPRequestHandler ):
                 _seg_hit =''
                 _seg_deadline =time .time ()+9.0   # 分片总预算：宁可尽快失败让播放器重试，也不要挂满 30s
                 conn ,resp =None ,None 
+                _prefetched =b''   # 选定响应时预读的首块，避免空体被当成成功转发
                 for _scheme in _seg_schemes :
                     _u =real_url if _scheme =='https'else alt_url 
                     for _fam in _bk_family_order ():
@@ -4627,8 +5240,28 @@ class Handler (BaseHTTPRequestHandler ):
                         except Exception as _e :
                             _seg_errs .append (f'{_scheme}/v{_fam}:{type (_e ).__name__}({str (_e )[:50 ]})')
                             continue 
-                        if _r is not None and _r .status ==200 :
-                            conn ,resp =_c ,_r 
+                        # 播放器（HLS/Media3）取分片会带 Range 头，上游返回 206 Partial Content。
+                        # 旧判定只认 200，把合法的 206 全判失败（日志四种组合全是 206 却报
+                        # upstream ts unavailable -> 502 -> 播放器报 2004）。206 与 200 同为
+                        # 有效响应，下游已按 resp.status 原样回送并透传 Content-Range，这里放行；
+                        # 完整内容缓存仍只收 200（206 是部分内容，不入缓存）。
+                        if _r is not None and _r .status in (200 ,206 ):
+                            # 上游有时会回「200/206 + 完整 Content-Length」但 body 为 0 字节
+                            # （时移 CDN 故障时的典型表现）。若照常转发，播放器按 Content-Length
+                            # 等待却读不到数据，直接报 ERROR_CODE_IO_NETWORK_CONNECTION_FAILED(2001)。
+                            # 这里先预读一块验证确有数据；空体视为该组合失败，换协议/地址族重试。
+                            try :
+                                _first =_r .read (262144 )
+                            except Exception :
+                                _first =b''
+                            if not _first :
+                                _seg_errs .append (f'{_scheme}/v{_fam}:empty-body')
+                                try :
+                                    _c .close ()
+                                except Exception :
+                                    pass 
+                                continue 
+                            conn ,resp ,_prefetched =_c ,_r ,_first 
                             _seg_hit =f'{_scheme}/v{_fam}'
                             if _scheme =='http'and alt_url :
                                 _TS_HTTPS_BLOCKED [host_key ]=time .time ()+_TS_HTTPS_TTL 
@@ -4647,49 +5280,131 @@ class Handler (BaseHTTPRequestHandler ):
                     if conn is not None :
                         break 
                 if conn is None :
+                    # 分片失败以前只变成 502 -> 播放器 2004，网关侧没有任何记录，
+                    # 无法区分空体、403、连接重置还是预算耗尽。这里把每种组合的
+                    # 结果写进本地日志（不含签名 token）。
+                    log (f'[分片] {host } 所有组合失败: '+' | '.join (_seg_errs [:6 ]),min_interval =2.0 )
                     raise RuntimeError ('upstream ts unavailable | '+' | '.join (_seg_errs [:6 ]))
                 # 记录分片转发耗时：首屏黑屏十几秒时，这里能分清是上游慢
                 # 还是播放器根本没来取分片（后者日志里不会有任何分片记录）。
                 _seg_t0 =time .time ()
                 try :
-                    resp_headers_to_pass ={}
+                    resp_headers ={}
                     for k ,v in resp .getheaders ():
                         kl =k .lower ()
                         if kl in ('content-type','content-range','accept-ranges','content-length','location'):
-                            resp_headers_to_pass [k ]=v 
-                    self .send_response (resp .status )
-                    for k ,v in resp_headers_to_pass .items ():
+                            resp_headers [kl ]=v 
+                    # 上游（尤其时移 CDN）会声明 3MB 的 Content-Length，却只发
+                    # 几百 KB 就提前断流。原样透传时播放器按声明长度等待剩余数据，
+                    # 读不到就报 2001（IO 连接失败）。这里先把分片读完，再按真实
+                    # 字节数重写 Content-Length / Content-Range，让响应自洽。
+                    body =bytearray (_prefetched )
+                    if not head_only :
+                        while True :
+                            chunk =resp .read (262144 )
+                            if not chunk :
+                                break 
+                            if len (body )+len (chunk )>35 *1024 *1024 :
+                                break 
+                            body .extend (chunk )
+                    actual =len (body )
+                    declared =None 
+                    try :
+                        declared =int (resp_headers ['content-length'])if 'content-length'in resp_headers else None 
+                    except ValueError :
+                        pass 
+                    status =resp .status 
+                    truncated =bool (declared and actual and declared >actual *1.05 )
+                    # 续传按「从头累计」的字节偏移进行，只处理起点为 0 的响应；
+                    # 播放器随机中段 Range 的场景保持旧的长度重写行为。
+                    _cr_start =0 
+                    _m_cr =re .match (r'bytes\s+(\d+)-',resp_headers .get ('content-range',''))
+                    if _m_cr :
+                        _cr_start =int (_m_cr .group (1 ))
+                    if _cr_start :
+                        truncated =False 
+                    # 上游 CDN 会随机把响应掐断（声明2.2MB 实发1.4KB~几百KB）。
+                    # 直接交付残缺 TS 时，播放器只能播到半帧就跳下一片，画面表现为
+                    # 「内容交错乱跳」，遇到 1KB 级碎片直接卡死。上游支持 Range 续传
+                    # （官方新版同款解法），这里按 1MB 步长把剩余字节补全，补全失败
+                    # 再退回「按实际字节数重写长度」的旧行为。
+                    if truncated and not head_only :
+                        _comp_dl =time .time ()+10.0 
+                        _comp_scheme ,_comp_fam =(_seg_hit .split ('/')+[None ])[:2 ]
+                        if _comp_fam and _comp_fam .startswith ('v'):
+                            _comp_fam =_comp_fam [1 :]
+                        for _step in range (24 ):
+                            _left =_comp_dl -time .time ()
+                            if _left <0.5 or actual >=declared :
+                                break 
+                            _end =min (declared -1 ,actual +1048576 -1 )
+                            _rc =_rr =None 
+                            try :
+                                _comp_hdrs =dict (headers )
+                                _comp_hdrs ['Range']=f'bytes={actual }-{_end }'
+                                _save_h =headers 
+                                headers =_comp_hdrs 
+                                try :
+                                    _rc ,_rr =_open_ts (real_url if _comp_scheme !='http'else alt_url ,min (6.0 ,_left ),_comp_fam if _comp_fam not in (None ,'None')else None )
+                                finally :
+                                    headers =_save_h 
+                                if _rr is None or _rr .status !=206 :
+                                    if _rc is not None :
+                                        _rc .close ()
+                                    break 
+                                while True :
+                                    _ck =_rr .read (262144 )
+                                    if not _ck or len (body )>=declared :
+                                        break 
+                                    body .extend (_ck )
+                                actual =len (body )
+                            except Exception :
+                                pass 
+                            finally :
+                                if _rc is not None :
+                                    try :
+                                        _rc .close ()
+                                    except Exception :
+                                        pass 
+                        if actual >=declared :
+                            truncated =False 
+                            status =200 
+                            log (f'[分片] {host } 断流分片已续传补全: {declared }B',min_interval =10.0 )
+                        else :
+                            log (f'[分片] {host } 上游断流续传不足: 声明{declared }B 实际{actual }B 状态={resp .status }',min_interval =5.0 )
+                    elif truncated :
+                        log (f'[分片] {host } 上游断流已修正: 声明{declared }B 实际{actual }B 状态={resp .status }',min_interval =5.0 )
+                    if truncated and status ==206 :
+                        # 续传不足仍要交付残缺分片时，把 206 降为 200，
+                        # 播放器按完整分片处理，读到 EOF 就继续下一片。
+                        status =200
+                    out_headers ={}
+                    for _src ,_dst in (('content-type','Content-Type'),('accept-ranges','Accept-Ranges'),('location','Location')):
+                        if _src in resp_headers :
+                            out_headers [_dst ]=resp_headers [_src ]
+                    if status ==206 :
+                        _m =re .match (r'bytes\s+(\d+)-(\d+)/(\d+|\*)',resp_headers .get ('content-range',''))
+                        _start =int (_m .group (1 ))if _m else 0 
+                        _total =_m .group (3 )if _m else '*'
+                        out_headers ['Content-Range']=f'bytes {_start }-{_start +actual -1 }/{_total }'
+                    out_headers ['Content-Length']=str (actual )
+                    self .send_response (status )
+                    for k ,v in out_headers .items ():
                         self .send_header (k ,v )
                     self .send_header ('X-Cache','MISS-UPSTREAM')
                     self .send_header ('Access-Control-Allow-Origin','*')
                     self .send_header ('Cache-Control','public, max-age=300')
                     self .end_headers ()
-                    if not head_only :
-                        body_buffer =bytearray ()
-                        is_oversized =False 
-                        expected_len =None 
-                        cl_val =resp_headers_to_pass .get ('Content-Length')or resp_headers_to_pass .get ('content-length')
-                        if cl_val :
-                            try :
-                                expected_len =int (cl_val )
-                                if expected_len >35 *1024 *1024 :
-                                    is_oversized =True 
-                            except ValueError :
-                                pass 
-                        while True :
-                            chunk =resp .read (262144 )
-                            if not chunk :
-                                break 
-                            self .wfile .write (chunk )
-                            if resp .status ==200 and not is_oversized :
-                                if len (body_buffer )+len (chunk )<=35 *1024 *1024 :
-                                    body_buffer .extend (chunk )
-                                else :
-                                    is_oversized =True 
-                                    body_buffer .clear ()
-                        if resp .status ==200 and not is_oversized and body_buffer :
-                            if expected_len is None or len (body_buffer )==expected_len :
-                                global_ts_cache .set (real_url ,bytes (body_buffer ),resp_headers_to_pass )
+                    if not head_only and body :
+                        self .wfile .write (bytes (body ))
+                        # 缓存写入：不再局限于 200。请求起点为 0（无 Range 或 bytes=0-）
+                        # 且收满声明字节数时，即使上游以 206 回（带 bytes=0- 的上游
+                        # 响应内容就是完整分片，且带 Range 的请求不会被 CDN 随机截断），
+                        # 也按完整分片入缓存，供后续请求（含预取回填）命中。
+                        if status in (200 ,206 )and (declared is None or actual ==declared )and (_range_from_zero or not range_header ):
+                            global_ts_cache .set (_seg_ck ,bytes (body ),out_headers )
+                    if _seg_errs :
+                        log (f'[分片] {host } 切换 {_seg_hit } 成功（前置失败: '+' | '.join (_seg_errs [:4 ])+'）',min_interval =5.0 )
                 finally :
                     conn .close ()
                     _seg_cost =time .time ()-_seg_t0 
@@ -4708,6 +5423,13 @@ class Handler (BaseHTTPRequestHandler ):
                     self .send_error (502 ,f'Upstream CDN error: {e }')
                 except Exception :
                     pass 
+            finally :
+                # 拉取结束（无论成败）都要唤醒同 URL 的等待者并清掉在途登记
+                if _ts_owner :
+                    with _TS_INFLIGHT_LOCK :
+                        _ev_done =_TS_INFLIGHT .pop (_seg_ck ,None )
+                    if _ev_done is not None :
+                        _ev_done .set ()
             return 
         if path =='/engine_proxy':
             qs =urllib .parse .parse_qs (parts .query )
@@ -4745,13 +5467,13 @@ class Handler (BaseHTTPRequestHandler ):
             if catchup_times and (canonical in TIMESHIFT_SUPPORTED ):
                 start_ts ,end_ts =catchup_times 
                 try :
-                    pl =fetch_jce_catchup_playlist (ch ,start_ts ,end_ts ,cancel_check =lambda :_is_socket_closed (self .connection ))
-                    self ._send (200 ,pl ,'application/vnd.apple.mpegurl',head_only =head_only )
-                    return 
-                except JceClientDisconnected :
-                    return
+                    pl =fetch_bk_catchup_playlist (ch ,start_ts ,end_ts )
+                    if '#EXTINF:'in pl :
+                        self ._send (200 ,pl ,'application/vnd.apple.mpegurl',head_only =head_only )
+                        return 
+                    log (f'[{canonical }] BK 回看返回空列表，回退直播',min_interval =10.0 )
                 except Exception as e :
-                    log (f'[{canonical }] 时移获取失败: {e }，回退直播',min_interval =10.0 )
+                    log (f'[{canonical }] BK 时移获取失败: {e }，回退直播',min_interval =10.0 )
             if canonical in active_backend_channels and resolver_ready ()and (resolver is not None ):
                 if not resolver .is_channel_in_cooldown (canonical ):
                     try :

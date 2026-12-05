@@ -360,9 +360,11 @@ private fun LeanbackClassicPanelEpgItem(
                 selected = isSelected,
                 onClick = { },
                 headlineContent = {
+                    // 放得下的条目保持静止；放不下的长标题全部自动滚动，
+                    // 否则非光标条目的超长节目名永远看不全。
                     LeanbackMarqueeText(
                         text = programme.title,
-                        enabled = isSelected,
+                        enabled = true,
                         startHoldMillis = marqueeStartHoldMillis,
                         modifier = Modifier.fillMaxWidth(),
                     )

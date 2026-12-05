@@ -122,6 +122,9 @@ object SP {
 
         /** 播放器 画面比例 */
         VIDEO_PLAYER_ASPECT_RATIO,
+
+        /** 播放器 回看快进/快退步长（毫秒） */
+        VIDEO_PLAYER_SEEK_STEP,
     }
 
     /** ==================== 应用 ==================== */
@@ -299,6 +302,11 @@ object SP {
             sp.getInt(KEY.VIDEO_PLAYER_ASPECT_RATIO.name, VideoPlayerAspectRatio.ORIGINAL.value)
         )
         set(value) = sp.edit().putInt(KEY.VIDEO_PLAYER_ASPECT_RATIO.name, value.value).apply()
+
+    /** 播放器 回看快进/快退步长（毫秒） */
+    var videoPlayerSeekStepMs: Long
+        get() = sp.getLong(KEY.VIDEO_PLAYER_SEEK_STEP.name, 3000L)
+        set(value) = sp.edit().putLong(KEY.VIDEO_PLAYER_SEEK_STEP.name, value).apply()
 
     enum class UiTimeShowMode(val value: Int) {
         /** 隐藏 */

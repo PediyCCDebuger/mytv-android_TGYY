@@ -34,7 +34,6 @@ fun LeanbackVideoScreen(
     modifier: Modifier = Modifier,
     state: LeanbackVideoPlayerState = rememberLeanbackVideoPlayerState(),
     showMetadataProvider: () -> Boolean = { false },
-    loadingTitleProvider: () -> String = { "" },
 ) {
     val context = LocalContext.current
     val childPadding = rememberLeanbackChildPadding()
@@ -53,26 +52,19 @@ fun LeanbackVideoScreen(
             },
         )
 
-        // 切台后到首帧出现之间，屏幕原本完全没有反馈：
-        // 画面停在上一频道最后一帧，等多久都不知道发生了什么。
-        // 这里给出「正在加载 + 频道名」，超过 10 秒再补一句「响应较慢」，
-        // 让等待是可见的；真正的失败仍由错误屏接管。
-        var showLoading by remember { mutableStateOf(false) }
+        // 正常切台时保持静默，不在画面中央叠提示，避免影响观看。
+        // 只有超过 10 秒仍没有首帧（说明这次取址/拉流可能出了问题）才提示一次。
         var slowLoading by remember { mutableStateOf(false) }
         LaunchedEffect(state.hasFirstFrame, state.prepareStartedAt, state.error) {
             if (state.hasFirstFrame || state.error != null) {
-                showLoading = false
                 slowLoading = false
                 return@LaunchedEffect
             }
-            delay(900)
-            showLoading = true
-            delay(9_000)
+            delay(10_000)
             slowLoading = true
         }
 
-        if (showLoading && state.error == null) {
-            val title = loadingTitleProvider()
+        if (slowLoading && state.error == null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -89,18 +81,11 @@ fun LeanbackVideoScreen(
                     strokeWidth = 3.dp,
                 )
                 Text(
-                    text = if (title.isNotBlank()) "正在加载 $title" else "正在加载",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "响应较慢，正在重试…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalContentColor.current.copy(alpha = 0.7f),
                     textAlign = TextAlign.Center,
                 )
-                if (slowLoading) {
-                    Text(
-                        text = "该频道响应较慢，正在重试…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalContentColor.current.copy(alpha = 0.7f),
-                        textAlign = TextAlign.Center,
-                    )
-                }
             }
         }
 

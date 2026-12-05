@@ -249,4 +249,12 @@ class LeanbackSettingsViewModel : ViewModel() {
             _videoPlayerAspectRatio = value
             SP.videoPlayerAspectRatio = value
         }
+
+    private var _videoPlayerSeekStepMs by mutableLongStateOf(SP.videoPlayerSeekStepMs)
+    var videoPlayerSeekStepMs: Long
+        get() = _videoPlayerSeekStepMs
+        set(value) {
+            _videoPlayerSeekStepMs = value
+            SP.videoPlayerSeekStepMs = value
+        }
 }

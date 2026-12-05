@@ -29,3 +29,9 @@ __pycache__/
 *.pyc
 # 本地模拟器测试产物
 /.test-apk/
+
+# 网关运行时状态与日志（含本地环境信息，禁止入库）
+app/src/main/python/gwlog.txt
+app/src/main/python/jce-state.json
+app/src/main/python/device-state-rs.json
+app/src/main/python/proxy-cache-state-rs.json
