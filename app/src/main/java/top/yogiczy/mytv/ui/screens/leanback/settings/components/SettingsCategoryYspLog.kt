@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.list.TvLazyColumn
@@ -35,6 +36,8 @@ private const val YSP_LOG_URL = "http://127.0.0.1:8767/log"
 @Composable
 fun LeanbackSettingsCategoryYspLog(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
 ) {
     var lines by remember { mutableStateOf<List<String>>(emptyList()) }
     var status by remember { mutableStateOf("正在连接 ysp-live 本机服务…") }
@@ -89,24 +92,35 @@ fun LeanbackSettingsCategoryYspLog(
         }
     }
 
-    TvLazyColumn(
+    val itemCount = 1 + lines.size
+
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { itemCount },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "ysp-live 状态",
                 supportingContent = status,
                 trailingContent = if (connected) "在线" else "离线",
             )
-        }
 
-        items(lines) { line ->
-            LeanbackSettingsCategoryListItem(
-                modifier = Modifier.fillMaxWidth(),
-                headlineContent = line,
-            )
+            else -> {
+                val line = lines.getOrNull(index - 1) ?: return@LeanbackSettingsPagedColumn
+                LeanbackSettingsCategoryListItem(
+                    pagedIndex = index,
+                    selected = isSelected,
+                    modifier = Modifier.fillMaxWidth(),
+                    headlineContent = line,
+                )
+            }
         }
     }
 }

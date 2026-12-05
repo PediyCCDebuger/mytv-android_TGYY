@@ -14,7 +14,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.list.TvLazyColumn
@@ -26,55 +29,66 @@ import top.yogiczy.mytv.ui.theme.LeanbackTheme
 @Composable
 fun LeanbackSettingsCategoryAbout(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     packageInfo: PackageInfo = rememberPackageInfo(),
 ) {
-    TvLazyColumn(
+
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 3 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "应用名称",
                 trailingContent = Constants.APP_TITLE,
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            1 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 1,
+                selected = isSelected,
                 headlineContent = "应用版本",
                 trailingContent = packageInfo.versionName,
             )
-        }
 
-        item {
-            var showQrDialog by remember { mutableStateOf(false) }
+            else -> {
+                var showQrDialog by remember { mutableStateOf(false) }
 
-            LeanbackSettingsCategoryListItem(
-                headlineContent = "代码仓库",
-                trailingContent = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        androidx.tv.material3.Text(Constants.APP_REPO)
+                LeanbackSettingsCategoryListItem(
+                    pagedIndex = 2,
+                    selected = isSelected,
+                    headlineContent = "代码仓库",
+                    trailingContent = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            androidx.tv.material3.Text(Constants.APP_REPO)
 
-                        Icon(
-                            Icons.AutoMirrored.Default.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                },
-                onSelected = { showQrDialog = true },
-            )
+                            Icon(
+                                Icons.AutoMirrored.Default.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    },
+                    onSelected = { showQrDialog = true },
+                )
 
-            LeanbackQrcodeDialog(
-                text = Constants.APP_REPO,
-                description = "扫码前往代码仓库",
-                showDialogProvider = { showQrDialog },
-                onDismissRequest = { showQrDialog = false },
-            )
+                LeanbackQrcodeDialog(
+                    text = Constants.APP_REPO,
+                    description = "扫码前往代码仓库",
+                    showDialogProvider = { showQrDialog },
+                    onDismissRequest = { showQrDialog = false },
+                )
+            }
         }
     }
 }

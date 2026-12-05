@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -16,15 +17,24 @@ import top.yogiczy.mytv.ui.theme.LeanbackTheme
 @Composable
 fun LeanbackSettingsCategoryFavorite(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
 ) {
-    TvLazyColumn(
+
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 3 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "收藏启用",
                 trailingContent = {
                     Switch(
@@ -40,18 +50,18 @@ fun LeanbackSettingsCategoryFavorite(
                     }
                 },
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            1 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 1,
+                selected = isSelected,
                 headlineContent = "当前已收藏",
                 supportingContent = "包括不存在直播源中的频道",
                 trailingContent = "${settingsViewModel.iptvChannelFavoriteList.size}个频道",
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            else -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 2,
+                selected = isSelected,
                 headlineContent = "清空全部收藏",
                 supportingContent = "短按立即清空全部收藏",
                 onSelected = {

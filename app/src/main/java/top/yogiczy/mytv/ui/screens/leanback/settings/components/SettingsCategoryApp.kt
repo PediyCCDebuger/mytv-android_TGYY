@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -20,17 +21,26 @@ import top.yogiczy.mytv.ui.utils.SP
 @Composable
 fun LeanbackSettingsCategoryApp(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
     updateViewModel: LeanBackUpdateViewModel = viewModel(),
 ) {
 
-    TvLazyColumn(
+
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 3 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "开机自启",
                 supportingContent = "请确保当前设备支持该功能",
                 trailingContent = {
@@ -40,30 +50,29 @@ fun LeanbackSettingsCategoryApp(
                     settingsViewModel.appBootLaunch = !settingsViewModel.appBootLaunch
                 },
             )
-        }
 
-        item {
-            val context = LocalContext.current
+            1 -> {
+                val context = LocalContext.current
 
-            LeanbackSettingsCategoryListItem(
-                headlineContent = "显示模式",
-                supportingContent = "短按切换应用显示模式",
-                trailingContent = when (settingsViewModel.appDeviceDisplayType) {
-                    SP.AppDeviceDisplayType.LEANBACK -> "TV"
-                    SP.AppDeviceDisplayType.PAD -> "Pad"
-                    SP.AppDeviceDisplayType.MOBILE -> "手机"
-                },
-                onSelected = {
-                    Toast.makeText(context, "暂未开放", Toast.LENGTH_SHORT).show()
-//                    settingsViewModel.appDeviceDisplayType = SP.AppDeviceDisplayType.entries[
-//                        (settingsViewModel.appDeviceDisplayType.ordinal + 1) % SP.AppDeviceDisplayType.entries.size
-//                    ]
-                },
-            )
-        }
+                LeanbackSettingsCategoryListItem(
+                    pagedIndex = 1,
+                    selected = isSelected,
+                    headlineContent = "显示模式",
+                    supportingContent = "短按切换应用显示模式",
+                    trailingContent = when (settingsViewModel.appDeviceDisplayType) {
+                        SP.AppDeviceDisplayType.LEANBACK -> "TV"
+                        SP.AppDeviceDisplayType.PAD -> "Pad"
+                        SP.AppDeviceDisplayType.MOBILE -> "手机"
+                    },
+                    onSelected = {
+                        Toast.makeText(context, "暂未开放", Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            else -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 2,
+                selected = isSelected,
                 headlineContent = "应用更新",
                 supportingContent = "最新版本：v${updateViewModel.latestRelease.version}",
                 trailingContent = if (updateViewModel.isUpdateAvailable) "发现新版本" else "无更新",

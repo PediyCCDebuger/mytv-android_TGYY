@@ -1,7 +1,9 @@
 package top.yogiczy.mytv.ui.screens.leanback.quickpanel
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -143,7 +145,7 @@ private fun LeanbackQuickPanelButton(
     var isFocused by remember { mutableStateOf(false) }
 
     androidx.tv.material3.Button(
-        onClick = { },
+        onClick = onSelect,
         shape = ButtonDefaults.shape(
             shape = MaterialTheme.shapes.small,
         ),
@@ -159,7 +161,21 @@ private fun LeanbackQuickPanelButton(
                 },
             ),
     ) {
-        androidx.tv.material3.Text(text = titleProvider())
+        // 鼠标/触摸点击放在内容层（最内层）：tv Button 内部的 focusable 会在
+        // 外层把按压事件消费掉（仅用于抢焦点），外挂 clickable 收不到点击；
+        // 放在内容层则优先于它触发。注意不能用 fillMaxSize（会把按钮撑成全宽）
+        Box(
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = titleProvider(),
+                    onClick = onSelect,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.tv.material3.Text(text = titleProvider())
+        }
     }
 }
 

@@ -171,12 +171,27 @@ class LeanbackMainContentState(
             return
         }
 
+        // 防重复触发：遥控器偶尔会把一次确认派发成两次事件，2.5s 内
+        // 对同一时段的重复请求直接忽略（否则提示/播放列表都会来两遍）
+        val now = System.currentTimeMillis()
+        if (videoPlayerState.isCatchup && _lastCatchupKey == "${iptv.channelName}@$startAt-$endAt"
+            && now - _lastCatchupAt < 2500
+        ) {
+            log.d("回看重复触发，已忽略: ${iptv.name} $startAt-$endAt")
+            return
+        }
+        _lastCatchupKey = "${iptv.channelName}@$startAt-$endAt"
+        _lastCatchupAt = now
+
         _currentIptv = iptv
         SP.iptvLastIptvIdx = iptvGroupList.iptvIdx(_currentIptv)
         _currentIptvUrlIdx = max(0, _currentIptv.urlList.indexOfFirst {
             SP.iptvPlayableHostList.contains(getUrlHost(it))
         })
-        _isTempPanelVisible = true
+        // 进入回看不弹左下角临时频道面板：它显示的是直播 EPG（「正在播放：xxx」
+        // 与实际回看内容对不上），且与「回看：xxx」提示同时出现造成重复提示观感；
+        // 回看场景只保留一条提示
+        _isTempPanelVisible = false
 
         val formatter = SimpleDateFormat("yyyyMMddHHmmss", Locale.CHINA)
         val base = iptv.urlList[_currentIptvUrlIdx]
@@ -197,6 +212,10 @@ class LeanbackMainContentState(
 
     /** 上一次按返回键的时间：用于回看的「再按一次返回」确认 */
     private var catchupBackAt = 0L
+
+    /** 上一次进入回看的时段标识与时间：防止同一次确认被派发两次 */
+    private var _lastCatchupKey = ""
+    private var _lastCatchupAt = 0L
 
     /**
      * 回看模式下按返回键：

@@ -17,10 +17,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -46,17 +48,25 @@ import kotlin.math.max
 @Composable
 fun LeanbackSettingsCategoryEpg(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
 ) {
     val coroutineScope = rememberCoroutineScope()
 
-    TvLazyColumn(
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 4 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "节目单启用",
                 supportingContent = "首次加载时可能会有跳帧风险",
                 trailingContent = {
@@ -66,10 +76,10 @@ fun LeanbackSettingsCategoryEpg(
                     settingsViewModel.epgEnable = !settingsViewModel.epgEnable
                 },
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            1 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 1,
+                selected = isSelected,
                 headlineContent = "节目单刷新时间阈值",
                 supportingContent = "短按增加1小时，长按设为0小时；时间不到${settingsViewModel.epgRefreshTimeThreshold}:00节目单将不会刷新",
                 trailingContent = "${settingsViewModel.epgRefreshTimeThreshold}小时",
@@ -81,44 +91,46 @@ fun LeanbackSettingsCategoryEpg(
                     settingsViewModel.epgRefreshTimeThreshold = 0
                 },
             )
-        }
 
-        item {
-            var showDialog by remember { mutableStateOf(false) }
+            2 -> {
+                var showDialog by remember { mutableStateOf(false) }
 
-            LeanbackSettingsCategoryListItem(
-                headlineContent = "自定义节目单",
-                supportingContent = if (settingsViewModel.epgXmlUrl != Constants.EPG_XML_URL)
-                    settingsViewModel.epgXmlUrl else null,
-                trailingContent = if (settingsViewModel.epgXmlUrl != Constants.EPG_XML_URL) "已启用" else "未启用",
-                onSelected = { showDialog = true },
-                remoteConfig = true,
-            )
+                LeanbackSettingsCategoryListItem(
+                    pagedIndex = 2,
+                    selected = isSelected,
+                    headlineContent = "自定义节目单",
+                    supportingContent = if (settingsViewModel.epgXmlUrl != Constants.EPG_XML_URL)
+                        settingsViewModel.epgXmlUrl else null,
+                    trailingContent = if (settingsViewModel.epgXmlUrl != Constants.EPG_XML_URL) "已启用" else "未启用",
+                    onSelected = { showDialog = true },
+                    remoteConfig = true,
+                )
 
-            LeanbackSettingsEpgSourceHistoryDialog(
-                showDialogProvider = { showDialog },
-                onDismissRequest = { showDialog = false },
-                epgXmlUrlHistoryProvider = {
-                    settingsViewModel.epgXmlUrlHistoryList.filter {
-                        it != Constants.EPG_XML_URL
-                    }.toImmutableList()
-                },
-                currentEpgXmlUrlProvider = { settingsViewModel.epgXmlUrl },
-                onSelected = {
-                    showDialog = false
-                    if (settingsViewModel.epgXmlUrl != it) {
-                        settingsViewModel.epgXmlUrl = it
-                        coroutineScope.launch { EpgRepository().clearCache() }
+                LeanbackSettingsEpgSourceHistoryDialog(
+                    showDialogProvider = { showDialog },
+                    onDismissRequest = { showDialog = false },
+                    epgXmlUrlHistoryProvider = {
+                        settingsViewModel.epgXmlUrlHistoryList.filter {
+                            it != Constants.EPG_XML_URL
+                        }.toImmutableList()
+                    },
+                    currentEpgXmlUrlProvider = { settingsViewModel.epgXmlUrl },
+                    onSelected = {
+                        showDialog = false
+                        if (settingsViewModel.epgXmlUrl != it) {
+                            settingsViewModel.epgXmlUrl = it
+                            coroutineScope.launch { EpgRepository().clearCache() }
+                        }
+                    },
+                    onDeleted = {
+                        settingsViewModel.epgXmlUrlHistoryList -= it
                     }
-                },
-                onDeleted = {
-                    settingsViewModel.epgXmlUrlHistoryList -= it
-                }
-            )
-        }
+                )
+            }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            3 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 3,
+                selected = isSelected,
                 headlineContent = "清除缓存",
                 supportingContent = "短按清除节目单缓存文件",
                 onSelected = {

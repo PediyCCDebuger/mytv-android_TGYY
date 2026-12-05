@@ -36,18 +36,26 @@ private fun proxyLabel(proxy: String) = if (proxy.isBlank()) "直连（不使用
 @Composable
 fun LeanbackSettingsCategoryUpdate(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
 ) {
     var showProxyDialog by remember { mutableStateOf(false) }
     var proxy by remember { mutableStateOf(SP.updateProxy) }
 
-    TvLazyColumn(
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 2 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "更新强提醒",
                 supportingContent = if (settingsViewModel.updateForceRemind) "检测到新版本时会弹窗提醒"
                 else "检测到新版本时仅在左上角提示",
@@ -58,10 +66,11 @@ fun LeanbackSettingsCategoryUpdate(
                     settingsViewModel.updateForceRemind = !settingsViewModel.updateForceRemind
                 },
             )
-        }
-        item {
-            // GitHub 直连不稳时可选公共代理；点击弹出下拉列表选择。
-            LeanbackSettingsCategoryListItem(
+
+            else -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 1,
+                selected = isSelected,
+                // GitHub 直连不稳时可选公共代理；点击弹出下拉列表选择。
                 headlineContent = "更新下载代理",
                 supportingContent = "${proxyLabel(proxy)}　（点击选择，共 ${Constants.GITHUB_PROXIES.size} 项）",
                 onSelected = {

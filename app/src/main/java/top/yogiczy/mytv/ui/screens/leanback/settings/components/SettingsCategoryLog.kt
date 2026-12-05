@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.list.TvLazyColumn
@@ -18,6 +19,8 @@ import java.util.Locale
 @Composable
 fun LeanbackSettingsCategoryLog(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     history: List<Logger.HistoryItem> = emptyList(),
 ) {
     val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -25,18 +28,23 @@ fun LeanbackSettingsCategoryLog(
         history.sortedByDescending { it.time }
     }
 
-    TvLazyColumn(
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        items(historySorted) {
-            LeanbackSettingsCategoryListItem(
-                headlineContent = "${it.level.toString()[0]} ${it.tag}",
-                supportingContent = it.message,
-                trailingContent = timeFormat.format(it.time),
-            )
-        }
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { historySorted.size },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        val item = historySorted.getOrNull(index) ?: return@LeanbackSettingsPagedColumn
+        LeanbackSettingsCategoryListItem(
+            pagedIndex = index,
+            selected = isSelected,
+            headlineContent = "${item.level.toString()[0]} ${item.tag}",
+            supportingContent = item.message,
+            trailingContent = timeFormat.format(item.time),
+        )
     }
 }
 

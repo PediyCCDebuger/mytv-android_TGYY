@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -17,23 +18,32 @@ import top.yogiczy.mytv.utils.humanizeMs
 @Composable
 fun LeanbackSettingsCategoryHttp(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
 ) {
-    TvLazyColumn(
+
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 2 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "HTTP请求重试次数",
                 supportingContent = "影响直播源、节目单数据获取",
                 trailingContent = Constants.HTTP_RETRY_COUNT.toString(),
                 locK = true,
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            else -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 1,
+                selected = isSelected,
                 headlineContent = "HTTP请求重试间隔时间",
                 supportingContent = "影响直播源、节目单数据获取",
                 trailingContent = Constants.HTTP_RETRY_INTERVAL.humanizeMs(),

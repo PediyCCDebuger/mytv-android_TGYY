@@ -2010,6 +2010,13 @@ def query_param (url :str ,name :str ):
 # 第二天 http 全 403、https 反而 200，表现为卫视全部播不了且重启无效。
 _TS_HTTPS_BLOCKED ={}          # host -> 记忆到期时间戳
 _TS_HTTPS_TTL =1800.0          # 30 分钟后重新尝试 https
+# 分片成功组合的地址族记忆（host -> (family, 到期时间戳)）。
+# 上游把播放签权绑定到源地址族：同一 host 常常 v6 一律 403、v4 正常（或反之），
+# 且这种绑定持续稳定。没有记忆时每个分片都要先按默认族白撞一次 403 再切换
+# （一次 403 一次无效往返，还拉长分片转发耗时造成周期性卡顿），记下成功族
+# 后续分片直接按它优先。同样带 TTL：策略翻转时靠失败自动重学。
+_TS_FAM_PREF ={}               # host -> (family, expire_ts)
+_TS_FAM_TTL =1800.0
 _TS_BLOCKED_PATH =['']
 _TS_BLOCKED_SAVED =[{}]
 def _ts_blocked_load ():
@@ -5171,8 +5178,17 @@ class Handler (BaseHTTPRequestHandler ):
                     self ._send (400 ,'invalid ts host\n',head_only =head_only )
                     return 
                 extra ={}
+                # 上游 CDN 对不带 Range 的请求会随机掐断响应（声明 2~3MB 实发几百 KB），
+                # 带 Range: bytes=0- 的请求实测不被截断。播放器取整片时通常不带 Range，
+                # 这里主动注入，把「截断→1MB 步长续传补全」的多次往返（每次 2~8s，
+                # 周期性卡顿的主因）压缩成一次请求。注入后拿到的 206 若内容完整，
+                # 交付时降级为 200（播放器本就没请求 Range）。
+                _injected_range =False
                 if range_header :
                     extra ['Range']=header_value_clean (range_header )
+                else :
+                    extra ['Range']='bytes=0-'
+                    _injected_range =True
                 headers =_playback_request_headers (playback_headers ,extra )
                 req_method ='HEAD'if head_only else 'GET'
 
@@ -5222,6 +5238,14 @@ class Handler (BaseHTTPRequestHandler ):
                 # 避免再出现「静默 502、无任何线索」的情况。
                 _remember_http =alt_url is not None and _TS_HTTPS_BLOCKED .get (host_key ,0 )>time .time ()
                 _seg_schemes =(['http','https']if _remember_http else (['https','http']if alt_url else ['https']))
+                # 地址族按记忆优先：上次某族成功、默认族被拒的 host，直接先试成功族
+                _pref_e =_TS_FAM_PREF .get (host_key )
+                if _pref_e is not None and _pref_e [1 ]<=time .time () :
+                    _TS_FAM_PREF .pop (host_key ,None )
+                    _pref_e =None 
+                _fam_order =list (_bk_family_order ())
+                if _pref_e is not None and _pref_e [0 ]in _fam_order :
+                    _fam_order =[_pref_e [0 ]]+[f for f in _fam_order if f !=_pref_e [0 ]]
                 _seg_errs =[]
                 _seg_hit =''
                 _seg_deadline =time .time ()+9.0   # 分片总预算：宁可尽快失败让播放器重试，也不要挂满 30s
@@ -5229,7 +5253,7 @@ class Handler (BaseHTTPRequestHandler ):
                 _prefetched =b''   # 选定响应时预读的首块，避免空体被当成成功转发
                 for _scheme in _seg_schemes :
                     _u =real_url if _scheme =='https'else alt_url 
-                    for _fam in _bk_family_order ():
+                    for _fam in _fam_order :
                         _left =_seg_deadline -time .time ()
                         if _left <1.0 :
                             _seg_errs .append ('budget-exhausted')
@@ -5263,6 +5287,11 @@ class Handler (BaseHTTPRequestHandler ):
                                 continue 
                             conn ,resp ,_prefetched =_c ,_r ,_first 
                             _seg_hit =f'{_scheme}/v{_fam}'
+                            # 成功族写记忆 / 默认族畅通则撤销记忆（见 _TS_FAM_PREF 注释）
+                            if _fam !=_bk_family_order ()[0 ] :
+                                _TS_FAM_PREF [host_key ]=(_fam ,time .time ()+_TS_FAM_TTL )
+                            elif _TS_FAM_PREF .pop (host_key ,None ) is not None :
+                                pass 
                             if _scheme =='http'and alt_url :
                                 _TS_HTTPS_BLOCKED [host_key ]=time .time ()+_TS_HTTPS_TTL 
                                 _ts_blocked_persist ()
@@ -5377,6 +5406,10 @@ class Handler (BaseHTTPRequestHandler ):
                     if truncated and status ==206 :
                         # 续传不足仍要交付残缺分片时，把 206 降为 200，
                         # 播放器按完整分片处理，读到 EOF 就继续下一片。
+                        status =200
+                    elif _injected_range and status ==206 and not truncated :
+                        # 主动注入的 bytes=0- 拿到了完整内容：按无 Range 请求的语义
+                        # 交付 200（不带 Content-Range），播放器按完整分片处理
                         status =200
                     out_headers ={}
                     for _src ,_dst in (('content-type','Content-Type'),('accept-ranges','Accept-Ranges'),('location','Location')):

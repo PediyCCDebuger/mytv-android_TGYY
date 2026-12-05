@@ -17,10 +17,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -47,17 +49,25 @@ import kotlin.math.max
 @Composable
 fun LeanbackSettingsCategoryIptv(
     modifier: Modifier = Modifier,
+    containerFocusRequester: FocusRequester? = null,
+    onExitContent: () -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
 ) {
     val coroutineScope = rememberCoroutineScope()
 
-    TvLazyColumn(
+    LeanbackSettingsPagedColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(vertical = 10.dp),
-    ) {
-        item {
-            LeanbackSettingsCategoryListItem(
+        containerFocusRequester = containerFocusRequester,
+        itemCount = { 6 },
+        onLeft = { _ ->
+            onExitContent()
+            true
+        },
+    ) { index, isSelected ->
+        when (index) {
+            0 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 0,
+                selected = isSelected,
                 headlineContent = "数字选台",
                 supportingContent = "通过数字选择频道",
                 trailingContent = {
@@ -71,10 +81,10 @@ fun LeanbackSettingsCategoryIptv(
                         !settingsViewModel.iptvChannelNoSelectEnable
                 },
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            1 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 1,
+                selected = isSelected,
                 headlineContent = "换台反转",
                 supportingContent = if (settingsViewModel.iptvChannelChangeFlip) "方向键上：下一个频道；方向键下：上一个频道"
                 else "方向键上：上一个频道；方向键下：下一个频道",
@@ -89,10 +99,10 @@ fun LeanbackSettingsCategoryIptv(
                         !settingsViewModel.iptvChannelChangeFlip
                 },
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            2 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 2,
+                selected = isSelected,
                 headlineContent = "直播源精简",
                 supportingContent = if (settingsViewModel.iptvSourceSimplify) "显示精简直播源(仅央视、地方卫视)" else "显示完整直播源",
                 trailingContent = {
@@ -102,10 +112,10 @@ fun LeanbackSettingsCategoryIptv(
                     settingsViewModel.iptvSourceSimplify = !settingsViewModel.iptvSourceSimplify
                 },
             )
-        }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            3 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 3,
+                selected = isSelected,
                 headlineContent = "直播源缓存时间",
                 supportingContent = "短按增加1小时，长按设为0小时",
                 trailingContent = settingsViewModel.iptvSourceCacheTime.humanizeMs(),
@@ -117,41 +127,43 @@ fun LeanbackSettingsCategoryIptv(
                     settingsViewModel.iptvSourceCacheTime = 0
                 },
             )
-        }
 
-        item {
-            var showDialog by remember { mutableStateOf(false) }
+            4 -> {
+                var showDialog by remember { mutableStateOf(false) }
 
-            LeanbackSettingsCategoryListItem(
-                headlineContent = "自定义直播源",
-                supportingContent = if (settingsViewModel.iptvSourceUrl != Constants.IPTV_SOURCE_URL) settingsViewModel.iptvSourceUrl else null,
-                trailingContent = if (settingsViewModel.iptvSourceUrl != Constants.IPTV_SOURCE_URL) "已启用" else "未启用",
-                onSelected = { showDialog = true },
-                remoteConfig = true,
-            )
+                LeanbackSettingsCategoryListItem(
+                    pagedIndex = 4,
+                    selected = isSelected,
+                    headlineContent = "自定义直播源",
+                    supportingContent = if (settingsViewModel.iptvSourceUrl != Constants.IPTV_SOURCE_URL) settingsViewModel.iptvSourceUrl else null,
+                    trailingContent = if (settingsViewModel.iptvSourceUrl != Constants.IPTV_SOURCE_URL) "已启用" else "未启用",
+                    onSelected = { showDialog = true },
+                    remoteConfig = true,
+                )
 
-            LeanbackSettingsIptvSourceHistoryDialog(showDialogProvider = { showDialog },
-                onDismissRequest = { showDialog = false },
-                iptvSourceHistoryProvider = {
-                    settingsViewModel.iptvSourceUrlHistoryList.filter {
-                        it != Constants.IPTV_SOURCE_URL
-                    }.toImmutableList()
-                },
-                currentIptvSourceProvider = { settingsViewModel.iptvSourceUrl },
-                onSelected = {
-                    showDialog = false
-                    if (settingsViewModel.iptvSourceUrl != it) {
-                        settingsViewModel.iptvSourceUrl = it
-                        coroutineScope.launch { IptvRepository().clearCache() }
-                    }
-                },
-                onDeleted = {
-                    settingsViewModel.iptvSourceUrlHistoryList -= it
-                })
-        }
+                LeanbackSettingsIptvSourceHistoryDialog(showDialogProvider = { showDialog },
+                    onDismissRequest = { showDialog = false },
+                    iptvSourceHistoryProvider = {
+                        settingsViewModel.iptvSourceUrlHistoryList.filter {
+                            it != Constants.IPTV_SOURCE_URL
+                        }.toImmutableList()
+                    },
+                    currentIptvSourceProvider = { settingsViewModel.iptvSourceUrl },
+                    onSelected = {
+                        showDialog = false
+                        if (settingsViewModel.iptvSourceUrl != it) {
+                            settingsViewModel.iptvSourceUrl = it
+                            coroutineScope.launch { IptvRepository().clearCache() }
+                        }
+                    },
+                    onDeleted = {
+                        settingsViewModel.iptvSourceUrlHistoryList -= it
+                    })
+            }
 
-        item {
-            LeanbackSettingsCategoryListItem(
+            5 -> LeanbackSettingsCategoryListItem(
+                pagedIndex = 5,
+                selected = isSelected,
                 headlineContent = "清除缓存",
                 supportingContent = "短按清除直播源缓存文件、可播放域名列表",
                 onSelected = {

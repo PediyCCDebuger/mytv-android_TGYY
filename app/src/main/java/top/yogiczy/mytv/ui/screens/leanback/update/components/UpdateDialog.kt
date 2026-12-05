@@ -1,16 +1,24 @@
 package top.yogiczy.mytv.ui.screens.leanback.update.components
 
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.entities.GitRelease
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
@@ -26,14 +34,37 @@ fun LeanbackUpdateDialog(
     if (showDialogProvider()) {
         val release = releaseProvider()
         val focusRequester = remember { FocusRequester() }
+        val listState = rememberScrollState()
+        val scrollScope = rememberCoroutineScope()
 
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
         }
 
+        // 升级说明可能很长：对话框根上监听上下键滚动内容（与焦点位置无关，永远有效）
+        val scrollOnKey: Modifier = Modifier.onPreviewKeyEvent { ev ->
+            when (ev.nativeKeyEvent.keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        scrollScope.launch { listState.scrollTo((listState.value + 120).coerceAtMost(listState.maxValue)) }
+                    }
+                    true
+                }
+
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        scrollScope.launch { listState.scrollTo((listState.value - 120).coerceAtLeast(0)) }
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+
         AlertDialog(
             properties = DialogProperties(usePlatformDefaultWidth = false),
-            modifier = modifier,
+            modifier = modifier.then(scrollOnKey),
             onDismissRequest = onDismissRequest,
             confirmButton = {
                 androidx.tv.material3.Button(
@@ -61,10 +92,12 @@ fun LeanbackUpdateDialog(
                 Text(text = "新版本：v${release.version}")
             },
             text = {
-                LazyColumn {
-                    item {
-                        Text(text = release.description)
-                    }
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(listState),
+                ) {
+                    Text(text = release.description)
                 }
             }
         )
