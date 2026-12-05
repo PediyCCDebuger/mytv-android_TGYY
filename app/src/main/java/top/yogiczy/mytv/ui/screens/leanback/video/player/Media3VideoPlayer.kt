@@ -118,6 +118,9 @@ class LeanbackMedia3VideoPlayer(
 
         if (mediaSource != null) {
             contentTypeAttempts[contentType ?: Util.inferContentType(uri)] = true
+            // 每次换源都恢复播放状态：回看里暂停过（playWhenReady=false）后
+            // 切台/退回直播若不重置，新频道会继承暂停态，画面静止直到重启
+            videoPlayer.playWhenReady = true
             videoPlayer.setMediaSource(mediaSource)
             videoPlayer.prepare()
             triggerPrepared()

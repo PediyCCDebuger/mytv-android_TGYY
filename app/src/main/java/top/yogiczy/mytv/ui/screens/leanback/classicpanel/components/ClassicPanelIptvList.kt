@@ -230,7 +230,9 @@ fun LeanbackClassicPanelIptvList(
 
     TvLazyColumn(
         state = listState,
-        contentPadding = PaddingValues(8.dp),
+        // 底部内边距与渐隐区等高：翻到列表末尾时最后一个频道停在渐隐区之上，
+        // 与节目单列表保持一致，避免最后一项被淡出遮挡
+        contentPadding = PaddingValues(top = 8.dp, bottom = 64.dp, start = 8.dp, end = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .focusRequester(listFocusRequester)

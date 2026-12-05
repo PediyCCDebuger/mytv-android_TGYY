@@ -222,7 +222,10 @@ fun LeanbackClassicPanelEpgList(
         Row {
             TvLazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(vertical = 8.dp, horizontal = 12.dp),
+                // 底部内边距与渐隐区等高：滚动到列表末尾时，最后一个节目
+                // 停在渐隐区之上而不是被淡出遮挡（各日节目高度不同，此前
+                // 部分日期的最后一项会正好落进渐隐区）
+                contentPadding = PaddingValues(top = 8.dp, bottom = 64.dp, start = 12.dp, end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = modifier
                     .focusRequester(listFocusRequester)
