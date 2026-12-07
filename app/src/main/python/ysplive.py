@@ -4587,6 +4587,11 @@ def ensure_channel (ch ):
             wait_only =True 
         else :
             thread_dead =ch .thread is None or not ch .thread .is_alive ()
+            # bk 直播窗口只有 3~5 片（约 9~25s）。后台刷新一旦失败，
+            # 旧 bk_playlist 会被 build_playlist 反复重新打上「刚生成」时间戳，
+            # 播放器拿到的窗口永远不前进 -> 画面卡住，切台强制刷新才恢复。
+            # 因此对 bk 频道单独收紧同步刷新阈值；刷新单飞(coalesce)不会打爆上游。
+            bk_too_old =ch .mode =='bk'and now -ch .last_ok >30.0 
             cache_stale =now -ch .last_ok >IDLE_TIMEOUT or (not ch .segments and (not ch .bk_playlist ))
             if cache_stale :
                 ch .segments .clear ()
@@ -4596,7 +4601,9 @@ def ensure_channel (ch ):
                 ch .bk_playlist =''
                 need_fetch =True 
             else :
-                need_fetch =False 
+                # bk 只补刷新，不清空已有列表：刷新失败时至少还能给播放器
+                # 一个短暂兜底窗口，而不是直接报错。
+                need_fetch =bk_too_old 
             if need_fetch or thread_dead :
                 ch ._starting =True 
             else :
@@ -4619,14 +4626,21 @@ def build_playlist (ch ,holdback :bool =True ):
     with ch .lock :
         if ch .mode =='bk':
             res =ch .bk_playlist or None 
-            if res :
+            if res and time .time ()-ch .last_ok <=30.0 :
                 ch .last_built_playlist =res 
                 ch.last_built_source = 'bk'
                 ch .last_built_time =time .time ()
-            return res 
+                return res 
+            # 上游刷新已超过 30s 没成功：不能再把旧窗口标成"新鲜"交给播放器。
+            # 返回 None 让请求方走同步刷新/503 路径，避免卡在不再推进的窗口上。
+            return None 
         keys =list (ch .order )[-15 :]
         segs =[ch .segments [k ]for k in keys if k in ch .segments ]
     if not segs :
+        return None 
+    # 同 bk：上游超过 30s 没成功刷新时，不能把旧分片窗口重新标成"新鲜"
+    # 交给播放器（否则窗口静止 -> 卡住，且切台才恢复）。
+    if time .time ()-ch .last_ok >30.0 :
         return None 
     if holdback and len (segs )>=4 :
         display_segs =segs [:-1 ]
@@ -5499,6 +5513,10 @@ class Handler (BaseHTTPRequestHandler ):
             # 记录每次播放列表请求（同频道 30s 一条）：出问题时可确认
             # 「应用到底有没有把请求发出来」，分清是应用侧还是上游侧。
             log (f'[{canonical }] 收到播放列表请求',min_interval =30.0 )
+            # 任何路径（含设备协议高码率直出）返回前都要更新活跃时间，
+            # 否则后台刷新循环会在播放中误判「已空闲」而退出，之后只能靠切台重启。
+            now_ts =time .time ()
+            ch .last_access =now_ts 
             proto =self .headers .get ('X-Forwarded-Proto','http').split (',')[0 ].strip ().lower ()or 'http'
             if catchup_times and (canonical in TIMESHIFT_SUPPORTED ):
                 start_ts ,end_ts =catchup_times 
@@ -5535,16 +5553,16 @@ class Handler (BaseHTTPRequestHandler ):
                             cd_sec =120 
                         clean_err =str (e ).strip ()
                         log (f'[{canonical }] 高码率播放暂时受限 ({clean_err })，平滑回退 1080p (冷却 {cd_sec }s)',min_interval =5.0 )
-            now_ts =time .time ()
-            ch .last_access =now_ts 
             with ch .lock :
                 cached_pl =ch .last_built_playlist 
                 cached_source = ch.last_built_source
                 cached_age =now_ts -ch .last_built_time 
-            if cached_pl and cached_age <60.0 and ('#EXTM3U'in cached_pl ):
-                # 恢复 v1.0.10 的 60s 缓存窗口：切台回来直接命中，避免每次重新解析
+            # 直播窗口只有 3~5 片（9~25s）：60s 缓存会让播放器拿到已经
+            # 不再前进的窗口，表现为"播一会卡住，切台回来又好了"。
+            # 缓存窗口收紧到 15s；之后再请求就强制走同步刷新。
+            if cached_pl and cached_age <15.0 and ('#EXTM3U'in cached_pl ):
                 self.send_live_playlist(ch, cached_source, cached_pl, head_only, cached=True)
-                if cached_age >6.0 :
+                if cached_age >3.0 :
                     trigger_background_refresh (ch )
                 return 
             # 陈旧播放列表兜底：只容许极短窗口（20s）。

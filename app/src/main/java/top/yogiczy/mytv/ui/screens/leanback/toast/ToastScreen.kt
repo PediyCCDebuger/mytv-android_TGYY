@@ -1,10 +1,5 @@
 package top.yogiczy.mytv.ui.screens.leanback.toast
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,13 +35,13 @@ fun LeanbackToastScreen(
         alignment = Alignment.BottomCenter,
         offset = IntOffset(0, with(LocalDensity.current) { -28.dp.toPx().toInt() }),
     ) {
-        AnimatedVisibility(
-            visible = state.visible,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
-            modifier = modifier,
-        ) {
-            LeanbackToastItem(property = state.current)
+        // 提示直接出现/消失，不做缩放或位移动画：
+        // 低性能设备上逐帧动画会显示成多个不同位置的残影。
+        if (state.visible) {
+            LeanbackToastItem(
+                modifier = modifier,
+                property = state.current,
+            )
         }
     }
 }

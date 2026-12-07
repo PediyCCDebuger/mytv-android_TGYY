@@ -23,6 +23,13 @@ abstract class LeanbackVideoPlayer(
     @Volatile
     protected var cutoffSuppressed: Boolean = false
 
+    /**
+     * 直播"位置停更"多久判定卡住并自动重载。
+     * 播放器加载超时默认是 30s（要给冷启动留余量），但已经出画面后
+     * 再停 30s 才恢复太慢；子类可给运行中停更单独设更短的窗口。
+     */
+    protected open val stallTimeoutMs: Long get() = SP.videoPlayerLoadTimeout
+
     protected var metadata = Metadata()
 
     open fun initialize() {
@@ -116,6 +123,9 @@ abstract class LeanbackVideoPlayer(
         }
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
+        // 新源的播放位置从 -1 开始。若不重置，上一次停更的位置恰好也是 -1 时
+        // triggerCurrentPosition 会认为"位置没变化"而不布防，卡住后永远不会自愈。
+        currentPosition = -1L
     }
 
     protected fun triggerMetadata(metadata: Metadata) {
@@ -127,11 +137,18 @@ abstract class LeanbackVideoPlayer(
     }
 
     protected fun triggerCurrentPosition(newPosition: Long) {
-        if (cutoffSuppressed) return
+        if (cutoffSuppressed) {
+            // 暂停/回看时位置本来就不动，必须撤掉已布防的停更定时器，
+            // 否则恢复播放前的那一刻会误触发一次重载。
+            cutoffTimeoutJob?.cancel()
+            cutoffTimeoutJob = null
+            currentPosition = newPosition
+            return
+        }
         if (currentPosition != newPosition) {
             cutoffTimeoutJob?.cancel()
             cutoffTimeoutJob = coroutineScope.launch {
-                delay(SP.videoPlayerLoadTimeout)
+                delay(stallTimeoutMs)
                 onCutoffListeners.forEach { it() }
             }
         }

@@ -50,6 +50,9 @@ class LeanbackMedia3VideoPlayer(
         playWhenReady = true
     }
 
+    // 已经出画面后的停更按 12s 自动重载（切台同款动作），不必等满 30s 的加载超时。
+    override val stallTimeoutMs: Long get() = minOf(SP.videoPlayerLoadTimeout, 12_000L)
+
     private val contentTypeAttempts = mutableMapOf<Int, Boolean>()
     private var updatePositionJob: Job? = null
     // 本机内核启动初期可能短暂返回 403/500（播放列表尚未就绪），
