@@ -16,11 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import kotlinx.coroutines.delay
@@ -28,21 +25,17 @@ import top.yogiczy.mytv.ui.theme.LeanbackTheme
 
 @Composable
 fun LeanbackToastScreen(
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier.padding(bottom = 28.dp),
     state: LeanbackToastState = rememberLeanbackToastState(),
 ) {
-    Popup(
-        alignment = Alignment.BottomCenter,
-        offset = IntOffset(0, with(LocalDensity.current) { -28.dp.toPx().toInt() }),
-    ) {
-        // 提示直接出现/消失，不做缩放或位移动画：
-        // 低性能设备上逐帧动画会显示成多个不同位置的残影。
-        if (state.visible) {
-            LeanbackToastItem(
-                modifier = modifier,
-                property = state.current,
-            )
-        }
+    // 不再用独立 Popup 窗口：窗口重新定位在低帧率设备上会表现为
+    // 提示从旁边滑入/出现多个位置。由调用方在主界面 Box 里固定 BottomCenter。
+    // 同时不留任何缩放/位移动画，保证只显示在当前位置。
+    if (state.visible) {
+        LeanbackToastItem(
+            modifier = modifier,
+            property = state.current,
+        )
     }
 }
 
