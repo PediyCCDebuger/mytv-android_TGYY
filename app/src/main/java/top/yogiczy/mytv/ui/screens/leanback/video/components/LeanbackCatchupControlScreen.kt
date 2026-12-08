@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
@@ -48,6 +51,8 @@ fun LeanbackCatchupControlScreen(
     videoPlayerState: LeanbackVideoPlayerState,
 ) {
     var visible by remember { mutableStateOf(false) }
+    // 拖动中的即时进度预览（null 表示未在拖动，显示真实播放进度）
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(
         videoPlayerState.controlSignal,
@@ -75,6 +80,12 @@ fun LeanbackCatchupControlScreen(
         val duration = videoPlayerState.durationMs.coerceAtLeast(1L)
         val fraction = if (videoPlayerState.positionMs < 0) 0f
         else (videoPlayerState.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+        // 拖动时显示预览位置，松手后显示真实播放位置
+        val shownFraction = dragFraction ?: fraction
+        val shownPositionMs = (shownFraction * duration).toLong()
+        // 把指针横坐标换算成 0..1 的进度比例
+        fun fractionOf(x: Float, width: Int): Float =
+            (x / width.coerceAtLeast(1)).coerceIn(0f, 1f)
 
         Column(
             modifier = Modifier
@@ -136,21 +147,55 @@ fun LeanbackCatchupControlScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = formatMs(videoPlayerState.positionMs),
+                    text = formatMs(shownPositionMs),
                     color = Color.White,
                     style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
                 )
+                // 进度条：触摸/鼠标可直接点击定位、按住拖动。
+                // 外层加高到 32dp 扩大点击热区；显式 pointerInput 保证触摸模式下也可用，
+                // 并消费事件，避免落到下层视频变成换台滑动。
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color.White.copy(alpha = 0.25f))
+                        .height(32.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                videoPlayerState.seekTo((fractionOf(offset.x, size.width) * duration).toLong())
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    dragFraction = fractionOf(offset.x, size.width)
+                                    videoPlayerState.touchControl()
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    dragFraction = fractionOf(change.position.x, size.width)
+                                    videoPlayerState.touchControl()
+                                },
+                                onDragEnd = {
+                                    dragFraction?.let {
+                                        videoPlayerState.seekTo((it * duration).toLong())
+                                    }
+                                    dragFraction = null
+                                },
+                                onDragCancel = { dragFraction = null },
+                            )
+                        },
+                    contentAlignment = Alignment.CenterStart,
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fraction)
-                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.25f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(shownFraction)
+                            .height(6.dp)
                             .clip(RoundedCornerShape(3.dp))
                             .background(Color.White)
                     )

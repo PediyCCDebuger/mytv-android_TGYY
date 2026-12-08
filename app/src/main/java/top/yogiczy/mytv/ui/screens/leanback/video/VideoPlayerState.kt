@@ -117,6 +117,23 @@ class LeanbackVideoPlayerState(
         controlSignal += 1
     }
 
+    /** 回看 绝对定位：进度条点击/拖动跳转到指定毫秒位置 */
+    fun seekTo(positionMs: Long) {
+        if (!isCatchup) return
+        val duration = instance.duration()
+        val max = if (duration > 0) duration else Long.MAX_VALUE
+        val target = positionMs.coerceIn(0L, max)
+        instance.seekTo(target)
+        this.positionMs = target
+        controlSignal += 1
+    }
+
+    /** 回看 控制条交互：刷新自动隐藏计时（拖动过程中保持可见） */
+    fun touchControl() {
+        if (!isCatchup) return
+        controlSignal += 1
+    }
+
     fun setVideoSurfaceView(surfaceView: SurfaceView) {
         instance.setVideoSurfaceView(surfaceView)
     }
