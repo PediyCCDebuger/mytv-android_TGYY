@@ -3698,6 +3698,63 @@ def fetch_bk_catchup_playlist (ch ,start_ts :int ,end_ts :int ):
     return _cu_render (ch ,res ['playlist'],end_ts ,start_ts ,calib )
 
 _CU_SEQ_SEG_RE =re .compile (r'^(.*?\d+-\d+-)(\d+)(\.ts(?:\?.*)?)$')
+# 回看前瞻预取：时移 CDN 单片常被随机截断，现拉+Range 续传补全要 3~8s，
+# 而回看片长仅约 5.5s，播放器边播边拉必然追不上 -> 周期性卡顿（取片速度 <
+# 播放速度，缓冲区被吃空）。播放器请求第 N 片时，后台提前把后续 4 片拉进
+# RAM 缓存，播放器再取时直接 HIT-RAM 秒出。2 路并发 + 全局去重 + 标记防递归。
+_CU_PREFETCH_MARK ='X-Cu-Prefetch'
+_CU_PF_LOCK =threading .Lock ()
+_CU_PF_INFLIGHT :set [str ]=set ()
+def _cu_spawn_prefetch (real_url :str ,port :int )->None :
+    try :
+        m =_CU_SEQ_SEG_RE .match (real_url )
+        if not m :
+            return 
+        seq =int (m .group (2 ))
+        prefix ,suffix =m .group (1 ),m .group (3 )
+        plan =[]
+        for d in (1 ,2 ,3 ,4 ):
+            nxt =f'{prefix }{seq +d }{suffix }'
+            tok =base64 .urlsafe_b64encode (nxt .encode ('utf-8')).rstrip (b'=').decode ('ascii')
+            plan .append ((nxt ,tok ))
+    except Exception :
+        return 
+    tasks =[]
+    with _CU_PF_LOCK :
+        for nxt ,tok in plan :
+            if tok in _CU_PF_INFLIGHT :
+                continue 
+            if global_ts_cache .get (_seg_stable_key (nxt ))is not None :
+                continue 
+            _CU_PF_INFLIGHT .add (tok )
+            tasks .append ((nxt ,tok ))
+    if not tasks :
+        return 
+    def _one (nxt ,tok ):
+        try :
+            _opener =urllib .request .build_opener (urllib .request .ProxyHandler ({}))
+            _req =urllib .request .Request (
+                f'http://127.0.0.1:{port }/proxy.ts?={tok }',
+                headers ={_CU_PREFETCH_MARK :'1'},
+            )
+            with _opener .open (_req ,timeout =25 )as _r :
+                _r .read ()
+        except Exception :
+            pass 
+        finally :
+            with _CU_PF_LOCK :
+                _CU_PF_INFLIGHT .discard (tok )
+    queue =list (tasks )
+    def _worker ():
+        while True :
+            with _CU_PF_LOCK :
+                if not queue :
+                    return 
+                _n ,_t =queue .pop (0 )
+            _one (_n ,_t )
+            time .sleep (0.15 )
+    for _ in range (2 ):
+        threading .Thread (target =_worker ,daemon =True ).start ()
 def _cu_expand_seq (playlist ,end_ts ,start_ts =None ,calib =None ):
     """时移接口每次只回一个约 5 片的滑动窗口，不足以覆盖一个节目。
     若分片 URL 是「...-<seq>.ts」序号型且带 PDT，则按序号推演出覆盖到
@@ -5110,6 +5167,10 @@ class Handler (BaseHTTPRequestHandler ):
             except YsptpError as err :
                 self ._send (400 ,f'{err }\n',head_only =head_only )
                 return 
+            # 回看分片前瞻预取：播放器取第 N 片时，后台提前拉好 N+1~N+4。
+            # 仅对序号型时移分片生效，且预取请求自身（带标记）不再递归触发。
+            if self .headers .get (_CU_PREFETCH_MARK )!='1'and 'timeshift='in real_url :
+                _cu_spawn_prefetch (real_url ,server_port )
             range_header =self .headers .get ('Range')
             # 分片稳定键：签名 URL 每轮刷新都变，但同一分片内容不变。
             # 缓存与在途合并都按稳定键走，跨签名的同内容请求才能命中。
