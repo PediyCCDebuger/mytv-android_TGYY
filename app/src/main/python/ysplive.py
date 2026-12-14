@@ -1748,10 +1748,15 @@ class Resolver :
                     same_host_headers =headers 
         if same_host_headers is not None :
             return same_host_headers 
-        if live_playback_host_needs_signed_headers (host ):
-            raise YsptpError (f'missing cached signed playback headers for {host }')
+        # 上游现在会把大量卫视切到 hlsliveali/liveten 节点，而 bkliveinfo 取址
+        # 只返回 UID（不再给 APPID/APPSIGN/APPRANDOMSTR），且 bk 频道不写 resolver.cache
+        # （那是 JCE 路径专用），于是这里永远命中不了下面的缓存分支。旧逻辑直接抛
+        # 500 -> /proxy.ts 转发分片失败 -> 卫视彻底打不开。
+        # 实测这类节点的分片用 qqlive UA + live.cctv.cn Referer + UID 即可裸连取到
+        # （与拉取 m3u8 同套头，已在本机/设备两端验证），故找不到缓存签名头时回退
+        # 这套头继续转发，而不是直接抛 500 让整频道打不开。
         uid =current_cctv_android_id (self )
-        return default_cctv_playback_headers (uid )
+        return {'User-Agent':'qqlive','Referer':'https://live.cctv.cn/','Accept':'*/*','UID':uid }
     def fetch_playlist (self ,entry :ChannelEntry ,proxy_origin :str ,proxy_prefix =None ):
         now =now_f64 ()
         with self .state_lock :
@@ -5936,6 +5941,20 @@ def warmup_all_channels ():
                 break
             time .sleep (0.5)
         time .sleep (0.5)
+        # 每日首次启动：持久化的设备身份会被上游判 400 失效。旧逻辑只在用户切台
+        # 的同步路径里触发 rotate_device_on_400（换新身份 + 重建 session 约 10s），
+        # 恰好撞上播放器加载超时 -> 首个央视频道显示超时；换台一次后身份已新就好。
+        # 这里在后台预热阶段先对 1 个高码率频道走一次完整解析，把 400→换新→重建
+        # 的代价前置到用户还没点台的时机，避免首次切台超时。带冷却，最多一次。
+        if resolver is not None :
+            try :
+                probe_slug =next ((c .slug for c in CHANNEL_MAP .values ()if c .slug in active_backend_channels and c .mode !='bk'),None )
+                if probe_slug :
+                    # ensure_channel 内部会捕获身份失效的 HTTP 400 并触发
+                    # rotate_device_on_400（换新身份 + 重建），正是要前置的代价。
+                    resolver .ensure_channel (probe_slug ,force =True )
+            except Exception :
+                pass
         chs =[c for c in CHANNEL_MAP .values ()if c .slug in active_backend_channels and c .mode !='bk'][:8 ]
         log (f'[系统] 启动预热：{len (chs) } 个高码率频道（仅设备协议，串行）…')
         ok_cnt =0
