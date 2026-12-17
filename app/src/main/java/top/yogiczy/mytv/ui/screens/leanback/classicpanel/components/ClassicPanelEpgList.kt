@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
@@ -325,6 +326,68 @@ fun LeanbackClassicPanelEpgList(
                     }
                 }
             }
+        }
+    } else {
+        // 没有节目数据时也要绘制一个可聚焦的占位面板：
+        // 之前整个区域空白且没有可聚焦节点，焦点会悬空，右键打开节目单后
+        // 按键漏到下层播放界面，看起来像“面板退出/回到播放”。
+        LeanbackClassicPanelEpgEmpty(
+            exitFocusRequesterProvider = exitFocusRequesterProvider,
+            onExitLeft = onExitLeft,
+            onUserAction = onUserAction,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun LeanbackClassicPanelEpgEmpty(
+    modifier: Modifier = Modifier,
+    exitFocusRequesterProvider: () -> FocusRequester = { FocusRequester.Default },
+    onExitLeft: () -> Unit = {},
+    onUserAction: () -> Unit = {},
+) {
+    val focusRequester = remember { FocusRequester() }
+    var hasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        repeat(40) {
+            if (hasFocus) return@LaunchedEffect
+            runCatching { focusRequester.requestFocus() }
+            delay(50)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { hasFocus = it.isFocused }
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                when (event.nativeKeyEvent.keyCode) {
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (event.type == KeyEventType.KeyDown) {
+                            onUserAction()
+                            onExitLeft()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .fillMaxHeight()
+            .width(240.dp)
+            .background(MaterialTheme.colorScheme.background.copy(0.7f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+        ) {
+            Text(
+                text = "暂无节目数据",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

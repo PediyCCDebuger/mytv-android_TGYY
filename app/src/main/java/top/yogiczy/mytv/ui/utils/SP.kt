@@ -2,6 +2,10 @@ package top.yogiczy.mytv.ui.utils
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import top.yogiczy.mytv.data.entities.MediaSource
 import top.yogiczy.mytv.data.utils.Constants
 
 /**
@@ -59,6 +63,12 @@ object SP {
         /** 直播源历史列表 */
         IPTV_SOURCE_URL_HISTORY_LIST,
 
+        /** 直播源多源配置（JSON List<MediaSource>） */
+        IPTV_SOURCE_LIST,
+
+        /** 已选中的直播源 id */
+        IPTV_CURRENT_SOURCE_ID,
+
         /** 是否启用数字选台 */
         IPTV_CHANNEL_NO_SELECT_ENABLE,
 
@@ -83,6 +93,9 @@ object SP {
 
         /** 节目单历史列表 */
         EPG_XML_URL_HISTORY_LIST,
+
+        /** 节目单多源配置（JSON List<MediaSource>） */
+        EPG_SOURCE_LIST,
 
         /** 节目预约列表（JSON） */
         EPG_RESERVATION_LIST,
@@ -190,6 +203,71 @@ object SP {
     var iptvSourceUrlHistoryList: Set<String>
         get() = sp.getStringSet(KEY.IPTV_SOURCE_URL_HISTORY_LIST.name, emptySet()) ?: emptySet()
         set(value) = sp.edit().putStringSet(KEY.IPTV_SOURCE_URL_HISTORY_LIST.name, value).apply()
+
+    private val sourceListJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** 内置默认直播源 id（固定排最前、不可删除） */
+    const val DEFAULT_IPTV_SOURCE_ID = "__default__"
+
+    /** 内置默认节目单源 id */
+    const val DEFAULT_EPG_SOURCE_ID = "__default__"
+
+    /**
+     * 直播源列表（含内置默认源，永远排在第一位）。
+     * 首次读取时若没有多源配置，则用旧的 iptvSourceUrl 迁移生成一条自定义源。
+     */
+    var iptvSourceList: List<MediaSource>
+        get() {
+            val raw = sp.getString(KEY.IPTV_SOURCE_LIST.name, "") ?: ""
+            val list = if (raw.isBlank()) emptyList()
+            else runCatching { sourceListJson.decodeFromString<List<MediaSource>>(raw) }
+                .getOrDefault(emptyList())
+            val defaultSource = MediaSource(
+                id = DEFAULT_IPTV_SOURCE_ID,
+                name = "默认",
+                url = Constants.IPTV_SOURCE_URL,
+                enabled = true,
+            )
+            if (list.isEmpty()) {
+                // 从旧的单源配置迁移
+                val legacy = iptvSourceUrl
+                val migrated = if (legacy.isBlank() || legacy == Constants.IPTV_SOURCE_URL) emptyList()
+                else listOf(MediaSource(id = "legacy_1", name = "自定义1", url = legacy, enabled = true))
+                return listOf(defaultSource) + migrated
+            }
+            // 确保默认源存在且排首位
+            val withoutDefault = list.filter { it.id != DEFAULT_IPTV_SOURCE_ID }
+            return listOf(defaultSource) + withoutDefault
+        }
+        set(value) {
+            // 不持久化默认源，只保存自定义项；读取时再补回默认源
+            val custom = value.filter { it.id != DEFAULT_IPTV_SOURCE_ID }
+            sp.edit().putString(KEY.IPTV_SOURCE_LIST.name, sourceListJson.encodeToString(custom)).apply()
+        }
+
+    /** 当前选中的直播源 id（内置默认源为 DEFAULT_IPTV_SOURCE_ID） */
+    var iptvCurrentSourceId: String
+        get() = sp.getString(KEY.IPTV_CURRENT_SOURCE_ID.name, DEFAULT_IPTV_SOURCE_ID)
+            ?: DEFAULT_IPTV_SOURCE_ID
+        set(value) = sp.edit().putString(KEY.IPTV_CURRENT_SOURCE_ID.name, value).apply()
+
+    /**
+     * 用户自定义节目单源列表（不含内置互补源；内置源始终后台加载）。
+     * 首次读取时若有多源配置缺失，则用旧的 epgXmlUrl 迁移生成一条自定义源。
+     */
+    var epgSourceList: List<MediaSource>
+        get() {
+            val raw = sp.getString(KEY.EPG_SOURCE_LIST.name, "") ?: ""
+            val list = if (raw.isBlank()) null
+            else runCatching { sourceListJson.decodeFromString<List<MediaSource>>(raw) }.getOrNull()
+            if (list == null) {
+                val legacy = epgXmlUrl
+                return if (legacy.isBlank() || legacy == Constants.EPG_XML_URL) emptyList()
+                else listOf(MediaSource(id = "legacy_1", name = "自定义1", url = legacy, enabled = true))
+            }
+            return list
+        }
+        set(value) = sp.edit().putString(KEY.EPG_SOURCE_LIST.name, sourceListJson.encodeToString(value)).apply()
 
     /** 是否启用数字选台 */
     var iptvChannelNoSelectEnable: Boolean

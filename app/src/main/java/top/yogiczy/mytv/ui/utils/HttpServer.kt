@@ -16,6 +16,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.R
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import top.yogiczy.mytv.data.entities.MediaSource
 import top.yogiczy.mytv.data.repositories.epg.EpgRepository
 import top.yogiczy.mytv.data.repositories.iptv.IptvRepository
 import top.yogiczy.mytv.data.utils.Constants
@@ -29,6 +32,8 @@ import java.net.SocketException
 
 object HttpServer : Loggable() {
     private const val SERVER_PORT = 10481
+
+    private val sourceListJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val uploadedApkFile = File(AppGlobal.cacheDir, "uploaded_apk.apk").apply {
         deleteOnExit()
@@ -111,6 +116,8 @@ object HttpServer : Loggable() {
                         appRepo = Constants.APP_REPO,
                         iptvSourceUrl = SP.iptvSourceUrl,
                         epgXmlUrl = SP.epgXmlUrl,
+                        iptvSourceList = sourceListJson.encodeToString(SP.iptvSourceList),
+                        epgSourceList = sourceListJson.encodeToString(SP.epgSourceList),
                         videoPlayerUserAgent = SP.videoPlayerUserAgent,
                         logHistory = Logger.history,
                     )
@@ -128,18 +135,63 @@ object HttpServer : Loggable() {
         val epgXmlUrl = body.get("epgXmlUrl").toString()
         val videoPlayerUserAgent = body.get("videoPlayerUserAgent").toString()
 
-        if (SP.iptvSourceUrl != iptvSourceUrl) {
-            SP.iptvSourceUrl = iptvSourceUrl
-            IptvRepository().clearCache()
+        var changed = false
+
+        // 多源列表（新）：优先采用。JSON 字符串形式，兼容旧网页版本。
+        val iptvListRaw = body.opt("iptvSourceList")?.toString()
+        if (!iptvListRaw.isNullOrBlank() && iptvListRaw != "null") {
+            runCatching { sourceListJson.decodeFromString<List<MediaSource>>(iptvListRaw) }
+                .getOrNull()?.let { list ->
+                    val normalized = list.mapIndexed { i, s ->
+                        if (s.id.isBlank()) s.copy(id = "s_${System.currentTimeMillis()}_$i") else s
+                    }
+                    if (normalized.map { "${it.id}|${it.url}|${it.enabled}|${it.name}" } !=
+                        SP.iptvSourceList.map { "${it.id}|${it.url}|${it.enabled}|${it.name}" }
+                    ) {
+                        SP.iptvSourceList = normalized
+                        changed = true
+                    }
+                }
+        }
+        val epgListRaw = body.opt("epgSourceList")?.toString()
+        if (!epgListRaw.isNullOrBlank() && epgListRaw != "null") {
+            runCatching { sourceListJson.decodeFromString<List<MediaSource>>(epgListRaw) }
+                .getOrNull()?.let { list ->
+                    val normalized = list.mapIndexed { i, s ->
+                        if (s.id.isBlank()) s.copy(id = "e_${System.currentTimeMillis()}_$i") else s
+                    }
+                    if (normalized.map { "${it.id}|${it.url}|${it.enabled}|${it.name}" } !=
+                        SP.epgSourceList.map { "${it.id}|${it.url}|${it.enabled}|${it.name}" }
+                    ) {
+                        SP.epgSourceList = normalized
+                        changed = true
+                    }
+                }
         }
 
-        if (SP.epgXmlUrl != epgXmlUrl) {
-            SP.epgXmlUrl = epgXmlUrl
-            EpgRepository().clearCache()
+        // 旧版单源字段：仅在没有多源列表时生效
+        if (iptvListRaw.isNullOrBlank() || iptvListRaw == "null") {
+            if (SP.iptvSourceUrl != iptvSourceUrl) {
+                SP.iptvSourceUrl = iptvSourceUrl
+                IptvRepository().clearCache()
+                changed = true
+            }
+        }
+        if (epgListRaw.isNullOrBlank() || epgListRaw == "null") {
+            if (SP.epgXmlUrl != epgXmlUrl) {
+                SP.epgXmlUrl = epgXmlUrl
+                EpgRepository().clearCache()
+                changed = true
+            }
         }
 
-        SP.videoPlayerUserAgent = videoPlayerUserAgent
+        if (SP.videoPlayerUserAgent != videoPlayerUserAgent) {
+            SP.videoPlayerUserAgent = videoPlayerUserAgent
+        }
 
+        if (changed) {
+            SettingsChangeBus.notifyChanged()
+        }
         wrapResponse(response).send("success")
     }
 
@@ -205,6 +257,8 @@ private data class AllSettings(
     val appRepo: String,
     val iptvSourceUrl: String,
     val epgXmlUrl: String,
+    val iptvSourceList: String = "",
+    val epgSourceList: String = "",
     val videoPlayerUserAgent: String,
 
     val logHistory: List<Logger.HistoryItem>,

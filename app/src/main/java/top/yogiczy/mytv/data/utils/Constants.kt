@@ -31,6 +31,18 @@ object Constants {
     const val EPG_XML_URL = "https://epg.136605.xyz/9days.xml.gz"
 
     /**
+     * 内置互补节目单源：与默认源互为补充。
+     * 同一频道某源缺节目/缺某天时，由其他源补齐；镜像源内容重复时按 startAt 去重。
+     * 均在 APP 启动后于后台错峰加载，不阻塞进入主界面。
+     */
+    val EPG_BUILTIN_EXTRA_URLS = listOf(
+        "https://tv.evorit.dpdns.org/epgphp/t.xml.gz",
+        "https://epg.webnet.cloudns.pro/epg/epg.xml.gz",
+        "https://epg.zsdc.eu.org/t.xml.gz",
+        "https://gh-proxy.org/raw.githubusercontent.com/kuke31/xmlgz/main/all.xml.gz",
+    )
+
+    /**
      * 节目单刷新时间阈值（小时）
      */
     const val EPG_REFRESH_TIME_THRESHOLD = 2 // 不到2点不刷新
@@ -70,6 +82,18 @@ object Constants {
      * HTTP请求重试间隔时间（毫秒）
      */
     const val HTTP_RETRY_INTERVAL = 3000L
+
+    /**
+     * 单个直播源后台加载超时（毫秒）。
+     * 超时视为该源失效：不显示在最左侧源栏，底部提示“XX直播源加载失败”，不影响当前播放。
+     */
+    const val IPTV_SOURCE_LOAD_TIMEOUT = 15_000L
+
+    /**
+     * 单个节目单源后台加载超时（毫秒）。
+     * 超时视为该源失效：仅跳过并提示，不阻塞其他节目单源与当前播放。
+     */
+    const val EPG_SOURCE_LOAD_TIMEOUT = 25_000L
 
     /**
      * 播放器 userAgent

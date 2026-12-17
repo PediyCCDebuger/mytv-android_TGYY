@@ -72,16 +72,53 @@ class LeanbackVideoPlayerState(
     var controlSignal by mutableIntStateOf(0)
         private set
 
+    /** 当前播放的是 webview:// 网页源时，这里是去掉协议前缀后的网页地址 */
+    var webViewUrl by mutableStateOf<String?>(null)
+        private set
+
+    /** 每次准备网页源递增，确保重复切换到同一地址也会重新加载 */
+    var webViewReloadKey by mutableIntStateOf(0)
+        private set
+
+    private fun parseWebViewTarget(url: String): String? {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("webview://", ignoreCase = true)) return null
+        return trimmed.substring("webview://".length).trim().ifBlank { null }
+    }
+
     fun prepare(url: String) {
         error = null
         hasFirstFrame = false
         prepareStartedAt = System.currentTimeMillis()
-        isCatchup = url.contains("playseek=")
         isCatchupEnded = false
         catchupEndedAt = 0L
         paused = false
         positionMs = -1L
         durationMs = 0L
+
+        // webview:// 网页源：交给 VideoScreen 里的 WebView 加载，停止 Media3
+        if (url.trim().startsWith("webview://", ignoreCase = true)) {
+            val target = parseWebViewTarget(url)
+            if (target == null) {
+                webViewUrl = null
+                isCatchup = false
+                error = "网页地址为空"
+                return
+            }
+            isCatchup = false
+            hasFirstFrame = true
+            webViewUrl = target
+            webViewReloadKey += 1
+            instance.stop()
+            // 网页源不走 Media3 的 onReady，需要手动通知：
+            // 否则切台后临时频道信息面板会一直认为「加载完成」未触发而残留，
+            // 并且依赖展示完成的逻辑（如隐藏覆盖 WebView）不会退出。
+            onReadyListeners.forEach { it.invoke() }
+            return
+        }
+
+        webViewUrl = null
+        isCatchup = url.contains("playseek=")
         instance.prepare(url)
     }
 

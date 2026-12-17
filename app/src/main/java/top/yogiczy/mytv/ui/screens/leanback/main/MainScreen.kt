@@ -38,6 +38,7 @@ import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackVisible
 import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackBackPressHandledArea
 import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackMainContent
 import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsScreen
+import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.HttpServer
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
@@ -50,11 +51,21 @@ fun LeanbackMainScreen(
 ) {
     val uiState by mainViewModel.uiState.collectAsState()
 
+    // 直播源/节目单源过期失效等后台加载失败提示，固定显示在屏幕底部
+    LaunchedEffect(mainViewModel) {
+        mainViewModel.toastMessages.collect { message ->
+            LeanbackToastState.I.showToast(message)
+        }
+    }
+
     when (val s = uiState) {
         is LeanbackMainUiState.Ready -> LeanbackMainContent(
             modifier = modifier,
             iptvGroupList = s.iptvGroupList,
             epgList = s.epgList,
+            iptvSources = s.iptvSources,
+            currentSourceId = s.currentSourceId,
+            onSwitchSource = { mainViewModel.switchSource(it) },
             onBackPressed = onBackPressed,
         )
 

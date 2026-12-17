@@ -42,6 +42,9 @@ abstract class LeanbackVideoPlayer(
 
     abstract fun prepare(url: String)
 
+    /** 停止当前媒体播放（切换到 WebView 网页源时调用，避免后台继续占资源/出声） */
+    open fun stop() {}
+
     abstract fun play()
 
     abstract fun pause()

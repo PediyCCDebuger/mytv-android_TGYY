@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -42,10 +43,12 @@ import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvGroupIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.entities.IptvList
+import top.yogiczy.mytv.data.entities.IptvSourceEntry
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.classicpanel.components.LeanbackClassicPanelEpgList
 import top.yogiczy.mytv.ui.screens.leanback.classicpanel.components.LeanbackClassicPanelIptvGroupList
+import top.yogiczy.mytv.ui.screens.leanback.classicpanel.components.LeanbackClassicPanelSourceList
 import top.yogiczy.mytv.ui.screens.leanback.classicpanel.components.LeanbackClassicPanelIptvList
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackVisible
 import top.yogiczy.mytv.ui.screens.leanback.panel.PanelAutoCloseState
@@ -60,6 +63,9 @@ fun LeanbackClassicPanelScreen(
     modifier: Modifier = Modifier,
     iptvGroupListProvider: () -> IptvGroupList = { IptvGroupList() },
     epgListProvider: () -> EpgList = { EpgList() },
+    iptvSourcesProvider: () -> List<IptvSourceEntry> = { emptyList() },
+    currentSourceIdProvider: () -> String = { "" },
+    onSwitchSource: (String) -> Unit = {},
     currentIptvProvider: () -> Iptv = { Iptv() },
     showProgrammeProgressProvider: () -> Boolean = { false },
     iptvFavoriteEnableProvider: () -> Boolean = { true },
@@ -69,6 +75,7 @@ fun LeanbackClassicPanelScreen(
     onIptvSelected: (Iptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
     onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
+    onEpgListVisibleChange: (Boolean) -> Unit = {},
     onClose: () -> Unit = {},
     autoCloseState: PanelAutoCloseState = rememberPanelAutoCloseState(
         timeout = Constants.UI_SCREEN_AUTO_CLOSE_DELAY,
@@ -86,6 +93,9 @@ fun LeanbackClassicPanelScreen(
         LeanbackClassicPanelScreenContent(
             iptvGroupListProvider = iptvGroupListProvider,
             epgListProvider = epgListProvider,
+            iptvSourcesProvider = iptvSourcesProvider,
+            currentSourceIdProvider = currentSourceIdProvider,
+            onSwitchSource = onSwitchSource,
             currentIptvProvider = currentIptvProvider,
             showProgrammeProgressProvider = showProgrammeProgressProvider,
             onIptvSelected = onIptvSelected,
@@ -95,6 +105,7 @@ fun LeanbackClassicPanelScreen(
             onIptvFavoriteListVisibleChange = onIptvFavoriteListVisibleChange,
             onIptvFavoriteToggle = onIptvFavoriteToggle,
             onProgrammeSelected = onProgrammeSelected,
+            onEpgListVisibleChange = onEpgListVisibleChange,
             onUserAction = { autoCloseState.active() },
         )
     }
@@ -144,6 +155,9 @@ private fun LeanbackClassicPanelScreenContent(
     modifier: Modifier = Modifier,
     iptvGroupListProvider: () -> IptvGroupList = { IptvGroupList() },
     epgListProvider: () -> EpgList = { EpgList() },
+    iptvSourcesProvider: () -> List<IptvSourceEntry> = { emptyList() },
+    currentSourceIdProvider: () -> String = { "" },
+    onSwitchSource: (String) -> Unit = {},
     currentIptvProvider: () -> Iptv = { Iptv() },
     showProgrammeProgressProvider: () -> Boolean = { false },
     onIptvSelected: (Iptv) -> Unit = {},
@@ -153,6 +167,7 @@ private fun LeanbackClassicPanelScreenContent(
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
     onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
+    onEpgListVisibleChange: (Boolean) -> Unit = {},
     onUserAction: () -> Unit = {},
 ) {
     val iptvGroupList = iptvGroupListProvider()
@@ -176,9 +191,44 @@ private fun LeanbackClassicPanelScreenContent(
     }
 
     var epgListVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(epgListVisible) {
+        onEpgListVisibleChange(epgListVisible)
+    }
+
+    val sourceListFocusRequester = remember { FocusRequester() }
+    val groupListFocusRequester = remember { FocusRequester() }
+    val sources = iptvSourcesProvider()
+    val hasSourceSelector = sources.size > 1
+    // 在左侧切换直播源后，分组默认定位到新源的第一个真实分类（而不是“我的收藏”）
+    var sourceJustSwitched by remember { mutableStateOf(false) }
+    LaunchedEffect(iptvGroupList) {
+        if (sourceJustSwitched) sourceJustSwitched = false
+    }
 
     Row(modifier = modifier) {
+        // 多个直播源时，最左侧显示源选择栏：遥控左键 / 鼠标可切换，
+        // 右侧频道列表随之变化；节目单全源共用。
+        if (hasSourceSelector) {
+            LeanbackClassicPanelSourceList(
+                sourcesProvider = { sources },
+                currentSourceIdProvider = currentSourceIdProvider,
+                exitFocusRequesterProvider = { groupListFocusRequester },
+                exitRightFocusRequesterProvider = { groupListFocusRequester },
+                onSourceSelected = { id ->
+                    if (id != currentSourceIdProvider()) {
+                        sourceJustSwitched = true
+                        onIptvFavoriteListVisibleChange(false)
+                        onSwitchSource(id)
+                    }
+                },
+                onUserAction = onUserAction,
+                modifier = Modifier.focusRequester(sourceListFocusRequester),
+            )
+        }
+
         LeanbackClassicPanelIptvGroupList(
+            modifier = Modifier.focusRequester(groupListFocusRequester),
+            sourceListExitFocusRequesterProvider = { if (hasSourceSelector) sourceListFocusRequester else FocusRequester.Default },
             iptvGroupListProvider = {
                 if (iptvFavoriteEnableProvider())
                     IptvGroupList(listOf(LeanbackClassicPanelScreenFavoriteIptvGroup) + iptvGroupList)
@@ -186,11 +236,13 @@ private fun LeanbackClassicPanelScreenContent(
                     iptvGroupList
             },
             initialIptvGroupProvider = {
-                if (iptvFavoriteListVisibleProvider())
+                if (sourceJustSwitched)
+                    iptvGroupList.firstOrNull() ?: IptvGroup()
+                else if (iptvFavoriteListVisibleProvider())
                     LeanbackClassicPanelScreenFavoriteIptvGroup
                 else
                     iptvGroupList.find { it.iptvList.contains(currentIptvProvider()) }
-                        ?: IptvGroup()
+                        ?: iptvGroupList.firstOrNull() ?: IptvGroup()
             },
             onIptvGroupFocused = {
                 focusedIptvGroup = it
@@ -211,6 +263,9 @@ private fun LeanbackClassicPanelScreenContent(
                         if (epgListVisible && it == FocusDirection.Left) {
                             epgListVisible = false
                             FocusRequester.Cancel
+                        } else if (it == FocusDirection.Left) {
+                            // 左键退回频道分组列表
+                            groupListFocusRequester
                         } else {
                             FocusRequester.Default
                         }

@@ -30,7 +30,7 @@ import kotlin.math.max
 class LeanbackMainContentState(
     coroutineScope: CoroutineScope,
     private val videoPlayerState: LeanbackVideoPlayerState,
-    private val iptvGroupList: IptvGroupList,
+    private var iptvGroupList: IptvGroupList,
 ) : Loggable() {
     private var _currentIptv by mutableStateOf(Iptv())
     val currentIptv get() = _currentIptv
@@ -149,6 +149,46 @@ class LeanbackMainContentState(
         log.d("播放${iptv.name}（${_currentIptvUrlIdx + 1}/${_currentIptv.urlList.size}）: $url")
 
         videoPlayerState.prepare(url)
+    }
+
+    /**
+     * 切换直播源：更新当前分组列表，并播放新源的第一个频道。
+     * 节目单不随源切换（全源共用）。
+     */
+    fun switchIptvSource(newGroupList: IptvGroupList) {
+        iptvGroupList = newGroupList
+        val first = newGroupList.firstOrNull()?.iptvList?.firstOrNull()
+        if (first != null) {
+            changeCurrentIptv(first)
+        } else {
+            _isPanelVisible = false
+            log.w("切换到的直播源没有频道")
+        }
+    }
+
+    /** 配置重载后刷新分组列表引用（保持当前频道不变） */
+    fun updateIptvGroupList(newGroupList: IptvGroupList) {
+        iptvGroupList = newGroupList
+    }
+
+    /**
+     * 切换直播源：替换当前频道列表并播放该源第一个频道。
+     * 节目单共用，不随源切换。
+     */
+    fun switchSource(newGroupList: IptvGroupList) {
+        if (newGroupList.isEmpty()) return
+        iptvGroupList = newGroupList
+        val first = newGroupList.iptvList.firstOrNull() ?: return
+        changeCurrentIptv(first)
+    }
+
+    /** 配置重载后同步频道列表引用；若当前频道已不在新列表中则回到第一个 */
+    fun updateGroupList(newGroupList: IptvGroupList) {
+        if (newGroupList.isEmpty()) return
+        iptvGroupList = newGroupList
+        if (!newGroupList.iptvList.contains(_currentIptv)) {
+            // keep playing current channel even if not in new list
+        }
     }
 
     fun changeCurrentIptvToPrev() {

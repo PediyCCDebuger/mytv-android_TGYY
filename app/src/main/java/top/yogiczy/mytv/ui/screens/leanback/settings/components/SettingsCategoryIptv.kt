@@ -38,6 +38,7 @@ import top.yogiczy.mytv.data.repositories.iptv.IptvRepository
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackQrcodeDialog
 import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsViewModel
+import top.yogiczy.mytv.ui.screens.leanback.settings.components.SourceListDialog
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.HttpServer
@@ -131,34 +132,43 @@ fun LeanbackSettingsCategoryIptv(
             4 -> {
                 var showDialog by remember { mutableStateOf(false) }
 
+                val enabledCount = settingsViewModel.iptvSourceList.count { it.enabled }
                 LeanbackSettingsCategoryListItem(
                     pagedIndex = 4,
                     selected = isSelected,
-                    headlineContent = "自定义直播源",
-                    supportingContent = if (settingsViewModel.iptvSourceUrl != Constants.IPTV_SOURCE_URL) settingsViewModel.iptvSourceUrl else null,
-                    trailingContent = if (settingsViewModel.iptvSourceUrl != Constants.IPTV_SOURCE_URL) "已启用" else "未启用",
+                    headlineContent = "直播源管理",
+                    supportingContent = "短按切换启用；长按上移/下移/删除；扫码网页可添加与改名。共 ${settingsViewModel.iptvSourceList.size} 个，已启用 $enabledCount 个",
+                    trailingContent = "${enabledCount} 个启用",
                     onSelected = { showDialog = true },
                     remoteConfig = true,
                 )
 
-                LeanbackSettingsIptvSourceHistoryDialog(showDialogProvider = { showDialog },
+                SourceListDialog(
+                    title = "直播源管理",
+                    showDialogProvider = { showDialog },
                     onDismissRequest = { showDialog = false },
-                    iptvSourceHistoryProvider = {
-                        settingsViewModel.iptvSourceUrlHistoryList.filter {
-                            it != Constants.IPTV_SOURCE_URL
-                        }.toImmutableList()
+                    sourcesProvider = { settingsViewModel.iptvSourceList },
+                    lockFirstProvider = { true },
+                    onToggleEnabled = { i ->
+                        val list = settingsViewModel.iptvSourceList.toMutableList()
+                        list[i] = list[i].copy(enabled = !list[i].enabled)
+                        settingsViewModel.iptvSourceList = list
                     },
-                    currentIptvSourceProvider = { settingsViewModel.iptvSourceUrl },
-                    onSelected = {
-                        showDialog = false
-                        if (settingsViewModel.iptvSourceUrl != it) {
-                            settingsViewModel.iptvSourceUrl = it
-                            coroutineScope.launch { IptvRepository().clearCache() }
+                    onMove = { i, step ->
+                        val j = i + step
+                        val list = settingsViewModel.iptvSourceList.toMutableList()
+                        if (j in list.indices && i > 0 && j > 0) {
+                            java.util.Collections.swap(list, i, j)
+                            settingsViewModel.iptvSourceList = list
                         }
                     },
-                    onDeleted = {
-                        settingsViewModel.iptvSourceUrlHistoryList -= it
-                    })
+                    onRemove = { i ->
+                        if (i > 0) {
+                            settingsViewModel.iptvSourceList = settingsViewModel.iptvSourceList.filterIndexed { idx, _ -> idx != i }
+                        }
+                    },
+                    addHint = "扫码到网页添加直播源 / 修改名称与链接",
+                )
             }
 
             5 -> LeanbackSettingsCategoryListItem(

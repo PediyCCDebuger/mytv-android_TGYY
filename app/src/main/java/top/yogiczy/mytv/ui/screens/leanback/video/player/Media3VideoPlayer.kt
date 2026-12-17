@@ -339,6 +339,20 @@ class LeanbackMedia3VideoPlayer(
         prepare(Uri.parse(url))
     }
 
+    override fun stop() {
+        ioRetryJob?.cancel()
+        ioRetryJob = null
+        ioRetryCount = 0
+        updatePositionJob?.cancel()
+        updatePositionJob = null
+        runCatching {
+            videoPlayer.stop()
+            videoPlayer.clearMediaItems()
+        }
+        triggerError(null)
+        triggerBuffering(false)
+    }
+
     override fun play() {
         videoPlayer.play()
     }

@@ -7,7 +7,11 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import top.yogiczy.mytv.data.entities.MediaSource
 import top.yogiczy.mytv.ui.utils.SP
+import top.yogiczy.mytv.ui.utils.SettingsChangeBus
 
 class LeanbackSettingsViewModel : ViewModel() {
     private var _appBootLaunch by mutableStateOf(SP.appBootLaunch)
@@ -257,4 +261,35 @@ class LeanbackSettingsViewModel : ViewModel() {
             _videoPlayerSeekStepMs = value
             SP.videoPlayerSeekStepMs = value
         }
+
+    private var _iptvSourceList by mutableStateOf(SP.iptvSourceList)
+    var iptvSourceList: List<MediaSource>
+        get() = _iptvSourceList
+        set(value) {
+            _iptvSourceList = value
+            SP.iptvSourceList = value
+            SettingsChangeBus.notifyChanged()
+        }
+
+    private var _epgSourceList by mutableStateOf(SP.epgSourceList)
+    var epgSourceList: List<MediaSource>
+        get() = _epgSourceList
+        set(value) {
+            _epgSourceList = value
+            SP.epgSourceList = value
+            SettingsChangeBus.notifyChanged()
+        }
+
+    init {
+        // 网页端修改直播源/节目单后同步刷新设置页内存状态，避免对话框里仍是旧名称
+        viewModelScope.launch {
+            SettingsChangeBus.events.collect { refreshSourceLists() }
+        }
+    }
+
+    /** 网页端改动配置后，同步刷新设置页内存状态 */
+    fun refreshSourceLists() {
+        _iptvSourceList = SP.iptvSourceList
+        _epgSourceList = SP.epgSourceList
+    }
 }

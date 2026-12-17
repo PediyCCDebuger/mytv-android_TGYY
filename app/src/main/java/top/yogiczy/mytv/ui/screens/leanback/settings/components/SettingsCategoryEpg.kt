@@ -95,36 +95,40 @@ fun LeanbackSettingsCategoryEpg(
             2 -> {
                 var showDialog by remember { mutableStateOf(false) }
 
+                val enabledCount = settingsViewModel.epgSourceList.count { it.enabled }
                 LeanbackSettingsCategoryListItem(
                     pagedIndex = 2,
                     selected = isSelected,
-                    headlineContent = "自定义节目单",
-                    supportingContent = if (settingsViewModel.epgXmlUrl != Constants.EPG_XML_URL)
-                        settingsViewModel.epgXmlUrl else null,
-                    trailingContent = if (settingsViewModel.epgXmlUrl != Constants.EPG_XML_URL) "已启用" else "未启用",
+                    headlineContent = "节目单源管理",
+                    supportingContent = "内置源自动后台互补；自定义源短按切换启用、长按排序/删除。共 ${settingsViewModel.epgSourceList.size} 个自定义源，已启用 $enabledCount 个",
+                    trailingContent = "${enabledCount} 个启用",
                     onSelected = { showDialog = true },
                     remoteConfig = true,
                 )
 
-                LeanbackSettingsEpgSourceHistoryDialog(
+                SourceListDialog(
+                    title = "自定义节目单源",
                     showDialogProvider = { showDialog },
                     onDismissRequest = { showDialog = false },
-                    epgXmlUrlHistoryProvider = {
-                        settingsViewModel.epgXmlUrlHistoryList.filter {
-                            it != Constants.EPG_XML_URL
-                        }.toImmutableList()
+                    sourcesProvider = { settingsViewModel.epgSourceList },
+                    lockFirstProvider = { false },
+                    onToggleEnabled = { i ->
+                        val list = settingsViewModel.epgSourceList.toMutableList()
+                        list[i] = list[i].copy(enabled = !list[i].enabled)
+                        settingsViewModel.epgSourceList = list
                     },
-                    currentEpgXmlUrlProvider = { settingsViewModel.epgXmlUrl },
-                    onSelected = {
-                        showDialog = false
-                        if (settingsViewModel.epgXmlUrl != it) {
-                            settingsViewModel.epgXmlUrl = it
-                            coroutineScope.launch { EpgRepository().clearCache() }
+                    onMove = { i, step ->
+                        val j = i + step
+                        val list = settingsViewModel.epgSourceList.toMutableList()
+                        if (j in list.indices) {
+                            java.util.Collections.swap(list, i, j)
+                            settingsViewModel.epgSourceList = list
                         }
                     },
-                    onDeleted = {
-                        settingsViewModel.epgXmlUrlHistoryList -= it
-                    }
+                    onRemove = { i ->
+                        settingsViewModel.epgSourceList = settingsViewModel.epgSourceList.filterIndexed { idx, _ -> idx != i }
+                    },
+                    addHint = "扫码到网页添加节目单源 / 修改名称与链接",
                 )
             }
 

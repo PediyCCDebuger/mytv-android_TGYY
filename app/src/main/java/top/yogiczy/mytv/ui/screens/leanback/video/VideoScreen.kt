@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,12 +29,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.video.components.LeanbackVideoPlayerMetadata
+import top.yogiczy.mytv.ui.screens.leanback.video.components.LeanbackWebViewPlayer
 
 @Composable
 fun LeanbackVideoScreen(
     modifier: Modifier = Modifier,
     state: LeanbackVideoPlayerState = rememberLeanbackVideoPlayerState(),
     showMetadataProvider: () -> Boolean = { false },
+    webViewHidden: Boolean = false,
+    webViewClipStartFraction: Float = 0f,
 ) {
     val context = LocalContext.current
     val childPadding = rememberLeanbackChildPadding()
@@ -51,6 +55,18 @@ fun LeanbackVideoScreen(
                 state.setVideoSurfaceView(surfaceView)
             },
         )
+
+        // webview:// 网页源：用 WebView 覆盖在视频层上方加载网页
+        state.webViewUrl?.let { webUrl ->
+            key(webUrl, state.webViewReloadKey) {
+                LeanbackWebViewPlayer(
+                    url = webUrl,
+                    modifier = Modifier.fillMaxSize(),
+                    hidden = webViewHidden,
+                    clipStartFraction = webViewClipStartFraction,
+                )
+            }
+        }
 
         // 正常切台时保持静默，不在画面中央叠提示，避免影响观看。
         // 只有超过 10 秒仍没有首帧（说明这次取址/拉流可能出了问题）才提示一次。

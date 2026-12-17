@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -63,6 +66,9 @@ fun LeanbackMainContent(
     onBackPressed: () -> Unit = {},
     iptvGroupList: IptvGroupList = IptvGroupList(),
     epgList: EpgList = EpgList(),
+    iptvSources: List<top.yogiczy.mytv.data.entities.IptvSourceEntry> = emptyList(),
+    currentSourceId: String = SP.DEFAULT_IPTV_SOURCE_ID,
+    onSwitchSource: (String) -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
 ) {
     val configuration = LocalConfiguration.current
@@ -84,6 +90,20 @@ fun LeanbackMainContent(
         videoPlayerState = videoPlayerState,
         iptvGroupList = iptvGroupList,
     )
+
+
+    // 切换直播源：只切换面板显示的频道列表与持久化选中项，不自动换台；
+    // 用户在新源列表里选具体频道时才真正播放。
+    val switchSource: (String) -> Unit = { id ->
+        if (iptvSources.any { it.id == id }) onSwitchSource(id)
+    }
+
+    // 选中源变化 / 配置重载后同步当前源的频道列表引用（保持当前频道继续播放）
+    LaunchedEffect(currentSourceId, iptvSources) {
+        iptvSources.firstOrNull { it.id == currentSourceId }?.groupList?.let {
+            mainContentState.updateGroupList(it)
+        }
+    }
     val panelChannelNoSelectState = rememberLeanbackPanelChannelNoSelectState(
         onChannelNoConfirm = {
             val channelNo = it.toInt() - 1
@@ -93,6 +113,19 @@ fun LeanbackMainContent(
             }
         }
     )
+
+    // 经典面板打开时 WebView 不隐藏：按面板实际占据的左侧区域裁剪显示范围，
+    // 右侧继续实时播放；打开节目单（右侧再占 240dp）时进一步收窄可见区域。
+    var classicPanelEpgVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(mainContentState.isPanelVisible) {
+        if (!mainContentState.isPanelVisible) classicPanelEpgVisible = false
+    }
+    val classicPanelVisible =
+        settingsViewModel.uiUseClassicPanelScreen && mainContentState.isPanelVisible
+    val fullOverlayVisible = mainContentState.isSettingsVisible
+            || mainContentState.isQuickPanelVisible
+            || panelChannelNoSelectState.channelNo.isNotEmpty()
+            || (mainContentState.isPanelVisible && !settingsViewModel.uiUseClassicPanelScreen)
 
     // 预约记录与「哪些频道支持回看」都依赖本机网关/本地存储，启动时先载入
     LaunchedEffect(Unit) {
@@ -158,6 +191,11 @@ fun LeanbackMainContent(
         LeanbackVideoScreen(
             state = videoPlayerState,
             showMetadataProvider = { settingsViewModel.debugShowVideoPlayerMetadata },
+            webViewHidden = fullOverlayVisible,
+            webViewClipStartFraction = when {
+                classicPanelVisible -> if (classicPanelEpgVisible) 0.72f else 0.5f
+                else -> 0f
+            },
             modifier = Modifier
                 .focusRequester(focusRequester)
                 .focusable()
@@ -316,6 +354,9 @@ fun LeanbackMainContent(
                 LeanbackClassicPanelScreen(
                     iptvGroupListProvider = { iptvGroupList },
                     epgListProvider = { epgList },
+                    iptvSourcesProvider = { iptvSources },
+                    currentSourceIdProvider = { currentSourceId },
+                    onSwitchSource = switchSource,
                     currentIptvProvider = { mainContentState.currentIptv },
                     showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
                     onIptvSelected = { mainContentState.changeCurrentIptv(it) },
@@ -388,6 +429,7 @@ fun LeanbackMainContent(
                             else -> mainContentState.changeCurrentIptv(iptv)
                         }
                     },
+                    onEpgListVisibleChange = { classicPanelEpgVisible = it },
                     onClose = { mainContentState.isPanelVisible = false },
                     iptvFavoriteEnableProvider = { settingsViewModel.iptvChannelFavoriteEnable }
                 )
