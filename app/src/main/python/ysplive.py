@@ -2286,6 +2286,15 @@ _JCE_HEX32_RE =re .compile (r'^[0-9a-f]{32}$',re .IGNORECASE )
 _JCE_HEX36_RE =re .compile (r'^[0-9a-f]{36}$',re .IGNORECASE )
 _JCE_UUID4_RE =re .compile (r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',re .IGNORECASE )
 _JCE_PRIMARY_CDN_RE =re .compile (r'^(https?://)tlivecloud-playback-cdn(\.ysp\.cctv\.cn(?=[/?#]|$))',re .IGNORECASE )
+# tlivecloud 直播分片死亡窗口：实测部分环境（模拟器无设备 guid、或该 host 被
+# 上游限制）下，直播列表 200 能拿到，但其 tlivecloud-playback-cdn 分片四组合
+# 全 403，而时移路由的分片正常——表现为「列表就绪却永远播不出」。分片转发层
+# 发现该 host 全组合 403 即写入窗口期；bk_refresh 在窗口内跳过引用该 host 的
+# 直播列表、直接走时移直播（与「直播地址被拒」同款回退）；设备协议未就绪时
+# JCE 1080p 路由也直接抛错触发 bkliveinfo 兜底。TTL 到期自动回到原路由：
+# 上游恢复则无缝回归，仍 403 则重新记窗。
+_TLIVECLOUD_TS_DEAD_UNTIL =0.0 
+_TLIVECLOUD_TS_DEAD_TTL =600.0 
 
 def default_jce_identity ()->dict :
     return {
@@ -4252,6 +4261,12 @@ def defn_label (defn ):
         return '720p'
     return defn or '1080p'
 def jce_refresh (ch ,is_foreground :bool =False ):
+    # 设备协议未就绪（如模拟器 cloud 注册拿不到 guid）且 tlivecloud 直播分片
+    # 已被实测判死时，直接抛错让 refresh_once 的移动端兜底切到 bkliveinfo，
+    # 避免 JCE 模式频道（如 cctv13）在「列表就绪但分片 403」里永久空转。
+    # 设备协议就绪的设备（真机）不受影响，仍走高码率设备协议。
+    if (not resolver_ready ()) and time .time ()<_TLIVECLOUD_TS_DEAD_UNTIL :
+        raise RuntimeError ('jce 1080p ts route dead (tlivecloud 403)')
     segs =jce_fetch (ch ,is_foreground =is_foreground )
     with ch .lock :
         added =0 
@@ -4453,6 +4468,16 @@ def bk_refresh (ch ):
                         last_err ='stale playlist: window not advancing'
                         _rebuild_timeshift =True
                         break
+                # 注意：列表里的 #EXT-X-KEY:METHOD=SM4-CBC 标签不代表分片一定加密——
+                # 实测上游对取址会话返回的 ts 仍是明文（0x47 同步字节），Media3
+                # 会忽略不支持的 KEY 标签正常播放，故此处不做 DRM 拦截。
+                # tlivecloud 直播分片死亡窗口激活时，引用该 host 的直播列表即使
+                # 200 也拿不到分片：跳过直播地址、直接转时移路由（分片正常）。
+                if (time .time ()<_TLIVECLOUD_TS_DEAD_UNTIL
+                        and re .search (r'(?<!bk)tlivecloud-playback-cdn',pl ,re .IGNORECASE )):
+                    _BK_TIMESHIFT_LIVE [ch .slug ]=time .time ()+_BK_TIMESHIFT_LIVE_TTL 
+                    last_err ='live playlist ts host tlivecloud-playback-cdn 403'
+                    continue
                 if MOBILE_BK_PRIMARY :
                     pl =wrap_bk_playlist_ts_urls (pl ,u )
                 with ch .lock :
@@ -4499,7 +4524,13 @@ def bk_refresh (ch ):
                 except Exception as e :
                     last_err ='timeshift fetch[IPv%s]: %s'%(fam ,str (e )[:60 ])
                 if not pl or '#EXTM3U'not in pl or '#EXTINF:'not in pl :
-                    continue 
+                    continue
+                # 时移列表若同样引用死亡窗口内的 tlivecloud 分片 host，跳过
+                # （整条路由都拿不到分片时别把坏列表交给播放器）
+                if (time .time ()<_TLIVECLOUD_TS_DEAD_UNTIL 
+                        and re .search (r'(?<!bk)tlivecloud-playback-cdn',pl ,re .IGNORECASE )):
+                    last_err ='timeshift playlist ts host tlivecloud-playback-cdn 403'
+                    continue
                 if MOBILE_BK_PRIMARY :
                     pl =wrap_bk_playlist_ts_urls (pl ,u )
                 with ch .lock :
@@ -5320,7 +5351,24 @@ class Handler (BaseHTTPRequestHandler ):
                 # 因此按「短期记忆优先 + 另一组合兜底」逐个尝试，每次失败都汇总进日志，
                 # 避免再出现「静默 502、无任何线索」的情况。
                 _remember_http =alt_url is not None and _TS_HTTPS_BLOCKED .get (host_key ,0 )>time .time ()
-                _seg_schemes =(['http','https']if _remember_http else (['https','http']if alt_url else ['https']))
+                # 候选 = 主 host 各协议 + tlivecloud 主 host 失败后的 bk 变体 host。
+                # 变体 host（bktlivecloud-playback-cdn）与列表层的
+                # _jce_playback_candidates 同源：实测主 host 间歇性全组合 403 时，
+                # 变体 host 常常可用（机顶盒/模拟器都验证过），是直播卡死的关键兜底。
+                _seg_cands =[]
+                if _remember_http :
+                    _seg_cands +=[('http',alt_url ),('https',real_url )]
+                elif alt_url is not None :
+                    _seg_cands +=[('https',real_url ),('http',alt_url )]
+                else :
+                    _seg_cands +=[('https',real_url )]
+                if _JCE_PRIMARY_CDN_RE .match (real_url ):
+                    _bk_url =_JCE_PRIMARY_CDN_RE .sub (r'\1bktlivecloud-playback-cdn\2',real_url ,count =1 )
+                    _bk_alt ='http://'+_bk_url [8 :]if _bk_url .startswith ('https://')else None 
+                    if _remember_http :
+                        _seg_cands +=[('bk-http',_bk_alt ),('bk-https',_bk_url )]
+                    else :
+                        _seg_cands +=[('bk-https',_bk_url ),('bk-http',_bk_alt )]
                 # 地址族按记忆优先：上次某族成功、默认族被拒的 host，直接先试成功族
                 _pref_e =_TS_FAM_PREF .get (host_key )
                 if _pref_e is not None and _pref_e [1 ]<=time .time () :
@@ -5334,8 +5382,7 @@ class Handler (BaseHTTPRequestHandler ):
                 _seg_deadline =time .time ()+9.0   # 分片总预算：宁可尽快失败让播放器重试，也不要挂满 30s
                 conn ,resp =None ,None 
                 _prefetched =b''   # 选定响应时预读的首块，避免空体被当成成功转发
-                for _scheme in _seg_schemes :
-                    _u =real_url if _scheme =='https'else alt_url 
+                for _scheme ,_u in _seg_cands :
                     for _fam in _fam_order :
                         _left =_seg_deadline -time .time ()
                         if _left <1.0 :
@@ -5396,6 +5443,13 @@ class Handler (BaseHTTPRequestHandler ):
                     # 无法区分空体、403、连接重置还是预算耗尽。这里把每种组合的
                     # 结果写进本地日志（不含签名 token）。
                     log (f'[分片] {host } 所有组合失败: '+' | '.join (_seg_errs [:6 ]),min_interval =2.0 )
+                    # tlivecloud 直播分片 403 → 记入死亡窗口（bk_refresh 与
+                    # jce_refresh 依此跳过该路由，见 _TLIVECLOUD_TS_DEAD_UNTIL 注释）
+                    if _JCE_PRIMARY_CDN_RE .match (real_url ):
+                        global _TLIVECLOUD_TS_DEAD_UNTIL 
+                        if _TLIVECLOUD_TS_DEAD_UNTIL <time .time () :
+                            _TLIVECLOUD_TS_DEAD_UNTIL =time .time ()+_TLIVECLOUD_TS_DEAD_TTL 
+                            log ('[分片] tlivecloud 直播分片被上游 403，600s 内相关频道自动转时移路由',min_interval =30.0 )
                     raise RuntimeError ('upstream ts unavailable | '+' | '.join (_seg_errs [:6 ]))
                 # 记录分片转发耗时：首屏黑屏十几秒时，这里能分清是上游慢
                 # 还是播放器根本没来取分片（后者日志里不会有任何分片记录）。
