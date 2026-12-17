@@ -76,6 +76,43 @@ fun LeanbackClassicPanelSourceList(
     val coroutineScope = rememberCoroutineScope()
     var listHasFocus by remember { mutableStateOf(false) }
 
+    // 当前完整可见的索引区间：屏内上下移动只动光标、背景不动；
+    // 只有目标移出可见范围才整屏翻页一次（与频道列表/节目单一致的观感）。
+    fun cursorVisibleRange(): IntRange? {
+        val info = listState.layoutInfo
+        val visible = info.visibleItemsInfo
+        if (visible.isEmpty()) return null
+        val viewportStart = info.viewportStartOffset
+        val viewportEnd = viewportStart + info.viewportSize.height
+        val fully = visible.filter { it.offset >= viewportStart && it.offset + it.size <= viewportEnd }
+        if (fully.isEmpty()) return null
+        return fully.first().index..fully.last().index
+    }
+
+    fun moveCursor(delta: Int) {
+        if (sources.isEmpty()) return
+        val target = selectedIndex + delta
+        if (target !in sources.indices) return
+
+        val range = cursorVisibleRange()
+        if (range == null || target in range) {
+            selectedIndex = target
+            onSourceSelected(sources[target].id)
+            return
+        }
+
+        selectedIndex = target
+        onSourceSelected(sources[target].id)
+        coroutineScope.launch {
+            val pageSize = (range?.let { it.last - it.first + 1 })?.coerceAtLeast(1) ?: 1
+            if (delta > 0) {
+                listState.scrollToItem(target)
+            } else {
+                listState.scrollToItem(max(0, target - pageSize + 1))
+            }
+        }
+    }
+
     fun handleKeyEvent(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
         val native = event.nativeKeyEvent
         return when (native.keyCode) {
@@ -83,12 +120,7 @@ fun LeanbackClassicPanelSourceList(
             AndroidKeyEvent.KEYCODE_CHANNEL_UP -> {
                 if (event.type == KeyEventType.KeyDown) {
                     onUserAction()
-                    val target = selectedIndex - 1
-                    if (target in sources.indices) {
-                        selectedIndex = target
-                        onSourceSelected(sources[target].id)
-                        coroutineScope.launch { listState.animateScrollToItem(max(0, target - 2)) }
-                    }
+                    moveCursor(-1)
                 }
                 true
             }
@@ -97,12 +129,7 @@ fun LeanbackClassicPanelSourceList(
             AndroidKeyEvent.KEYCODE_CHANNEL_DOWN -> {
                 if (event.type == KeyEventType.KeyDown) {
                     onUserAction()
-                    val target = selectedIndex + 1
-                    if (target in sources.indices) {
-                        selectedIndex = target
-                        onSourceSelected(sources[target].id)
-                        coroutineScope.launch { listState.animateScrollToItem(max(0, target - 2)) }
-                    }
+                    moveCursor(1)
                 }
                 true
             }

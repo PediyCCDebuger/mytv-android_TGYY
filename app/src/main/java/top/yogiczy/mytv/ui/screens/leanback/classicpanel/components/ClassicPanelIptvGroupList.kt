@@ -83,12 +83,40 @@ fun LeanbackClassicPanelIptvGroupList(
         iptvGroupList.getOrNull(selectedIndex)?.let { onIptvGroupFocused(it) }
     }
 
+    // 当前完整可见的索引区间：屏内上下移动只动光标、背景不动；
+    // 只有目标移出可见范围才整屏翻页一次（与频道列表/节目单一致的观感）。
+    fun cursorVisibleRange(): IntRange? {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return null
+        // 去掉顶部/底部只露一部分的项，避免光标落在被裁切的项上
+        val viewportStart = listState.layoutInfo.viewportStartOffset
+        val viewportEnd = viewportStart + listState.layoutInfo.viewportSize.height
+        val fully = visible.filter { it.offset >= viewportStart && it.offset + it.size <= viewportEnd }
+        if (fully.isEmpty()) return null
+        return fully.first().index..fully.last().index
+    }
+
     fun moveCursor(delta: Int) {
+        if (iptvGroupList.isEmpty()) return
         val target = selectedIndex + delta
         if (target !in iptvGroupList.indices) return
+
+        val range = cursorVisibleRange()
+        if (range == null || target in range) {
+            selectedIndex = target
+            return
+        }
+
         selectedIndex = target
         coroutineScope.launch {
-            listState.animateScrollToItem(max(0, target - 2))
+            val pageSize = (range?.let { it.last - it.first + 1 })?.coerceAtLeast(1) ?: 1
+            if (delta > 0) {
+                // 下翻：目标置顶
+                listState.scrollToItem(target)
+            } else {
+                // 上翻：目标落到窗口底部，保留上方上下文
+                listState.scrollToItem(max(0, target - pageSize + 1))
+            }
         }
     }
 

@@ -205,6 +205,28 @@ private const val FULLSCREEN_AUTOPLAY_JS = """
     el.style.setProperty('height', vp.h + 'px', 'important');
   }
 
+  // 样式文本只计算一次并缓存。切勿在每次 apply() 都重写 style.textContent：
+  // 重写 textContent 属于 childList DOM 变更，会触发下面监听 documentElement 的
+  // MutationObserver，再次调用 apply()，形成自触发的无限微任务循环——
+  // 渲染主线程被占满（CPU 持续 100%），页面永远不出画面、CDP 也无响应，表现为永久黑屏。
+  var CSS_TEXT = null;
+  function fullCssText() {
+    if (CSS_TEXT === null) {
+      CSS_TEXT = BASE_CSS + HIDE_OVERLAY_CSS +
+        '#__mytv_fs_black{position:fixed !important;left:0 !important;top:0 !important;right:auto !important;bottom:auto !important;' +
+        'background:#000 !important;z-index:2147483646 !important;display:none;pointer-events:none !important;' +
+        'align-items:center !important;justify-content:center !important;}' +
+        // 黑屏等待期间的加载提示：首帧出来后随黑屏遮罩一起隐藏
+        '#__mytv_fs_loading_tip{color:#e8e8e8 !important;' +
+        'font:500 30px/1.5 -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif !important;' +
+        'text-align:center !important;text-shadow:0 2px 10px rgba(0,0,0,.9) !important;letter-spacing:1px !important;}' +
+        'video.__mytv_fs_video{' + FULL_CSS + '}' +
+        // 视频首帧出来前隐藏 video 自身渲染的灰底播放占位图，保持黑屏
+        'video.__mytv_fs_video.__mytv_fs_loading{opacity:0 !important;}';
+    }
+    return CSS_TEXT;
+  }
+
   function ensureStyle() {
     var style = document.getElementById('__mytv_fs_style');
     if (!style) {
@@ -212,15 +234,17 @@ private const val FULLSCREEN_AUTOPLAY_JS = """
       style.id = '__mytv_fs_style';
       (document.head || document.documentElement).appendChild(style);
     }
-    style.textContent = BASE_CSS + HIDE_OVERLAY_CSS +
-      '#__mytv_fs_black{position:fixed !important;left:0 !important;top:0 !important;right:auto !important;bottom:auto !important;' +
-      'background:#000 !important;z-index:2147483646 !important;display:none;pointer-events:none !important;}' +
-      'video.__mytv_fs_video{' + FULL_CSS + '}' +
-      // 视频首帧出来前隐藏 video 自身渲染的灰底播放占位图，保持黑屏
-      'video.__mytv_fs_video.__mytv_fs_loading{opacity:0 !important;}';
+    // 仅当内容确实不同才写入，避免无意义 DOM 变更触发 MutationObserver
+    if (style.textContent !== fullCssText()) style.textContent = fullCssText();
     if (!document.getElementById('__mytv_fs_black')) {
       var bg = document.createElement('div');
       bg.id = '__mytv_fs_black';
+      if (!document.getElementById('__mytv_fs_loading_tip')) {
+        var tip = document.createElement('div');
+        tip.id = '__mytv_fs_loading_tip';
+        tip.textContent = '正在加载频道…';
+        bg.appendChild(tip);
+      }
       (document.documentElement || document.body).appendChild(bg);
     }
   }
@@ -230,7 +254,8 @@ private const val FULLSCREEN_AUTOPLAY_JS = """
     if (!bg) return;
     if (bg.__mytvShown !== show) {
       bg.__mytvShown = show;
-      bg.style.setProperty('display', show ? 'block' : 'none', 'important');
+      // flex 让内部"正在加载频道…"提示在黑屏遮罩中居中
+      bg.style.setProperty('display', show ? 'flex' : 'none', 'important');
     }
   }
 
@@ -277,7 +302,12 @@ private const val FULLSCREEN_AUTOPLAY_JS = """
     }
   }
 
+  var applying = false;
   function apply() {
+    // 防止 MutationObserver 与定时器的重入调用叠加；apply 内部会改动 DOM/class/style，
+    // 这些变更会被 observer 捕获后再次回调 apply，必须串行化。
+    if (applying) return;
+    applying = true;
     try {
       ensureStyle();
       var vp = visibleViewport();
@@ -327,7 +357,9 @@ private const val FULLSCREEN_AUTOPLAY_JS = """
       }
       // 首帧出来前盖住网页自身内容，保持纯黑加载画面
       setBlackOverlay(!hasFrame);
-    } catch (e) {}
+    } catch (e) {} finally {
+      applying = false;
+    }
   }
 
   // 首次 + 多次延迟（单页应用异步渲染 video）

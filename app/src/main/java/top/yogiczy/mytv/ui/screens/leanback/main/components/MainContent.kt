@@ -122,10 +122,11 @@ fun LeanbackMainContent(
     }
     val classicPanelVisible =
         settingsViewModel.uiUseClassicPanelScreen && mainContentState.isPanelVisible
-    val fullOverlayVisible = mainContentState.isSettingsVisible
-            || mainContentState.isQuickPanelVisible
-            || panelChannelNoSelectState.channelNo.isNotEmpty()
-            || (mainContentState.isPanelVisible && !settingsViewModel.uiUseClassicPanelScreen)
+    // 任何面板弹出都不再隐藏 WebView：把 WebView 设为 INVISIBLE 会让电视端
+    // （Android 9 WebView）拆掉 <video> 的播放表面，面板关闭后画面永久黑屏，
+    // 而默认播放源（Media3）在这些面板弹出时始终正常播放。
+    // NonFocusableWebView 不抢焦点、不吃触摸；不透明的设置页本身会盖住 WebView，
+    // 半透明的快捷面板/频道号面板/经典面板则透出背后继续播放的画面，与默认源一致。
 
     // 预约记录与「哪些频道支持回看」都依赖本机网关/本地存储，启动时先载入
     LaunchedEffect(Unit) {
@@ -191,7 +192,7 @@ fun LeanbackMainContent(
         LeanbackVideoScreen(
             state = videoPlayerState,
             showMetadataProvider = { settingsViewModel.debugShowVideoPlayerMetadata },
-            webViewHidden = fullOverlayVisible,
+            webViewHidden = false,
             webViewClipStartFraction = when {
                 classicPanelVisible -> if (classicPanelEpgVisible) 0.72f else 0.5f
                 else -> 0f
