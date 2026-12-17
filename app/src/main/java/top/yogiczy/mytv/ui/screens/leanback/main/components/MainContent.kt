@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -116,9 +117,10 @@ fun LeanbackMainContent(
 
     // 经典面板打开时 WebView 不隐藏：按面板实际占据的左侧区域裁剪显示范围，
     // 右侧继续实时播放；打开节目单（右侧再占 240dp）时进一步收窄可见区域。
-    var classicPanelEpgVisible by remember { mutableStateOf(false) }
+    // 面板实测占屏宽比例（含节目单）；用它精确裁剪网页源，避免硬编码留下黑带
+    var classicPanelWidthFraction by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(mainContentState.isPanelVisible) {
-        if (!mainContentState.isPanelVisible) classicPanelEpgVisible = false
+        if (!mainContentState.isPanelVisible) classicPanelWidthFraction = 0f
     }
     val classicPanelVisible =
         settingsViewModel.uiUseClassicPanelScreen && mainContentState.isPanelVisible
@@ -193,10 +195,7 @@ fun LeanbackMainContent(
             state = videoPlayerState,
             showMetadataProvider = { settingsViewModel.debugShowVideoPlayerMetadata },
             webViewHidden = false,
-            webViewClipStartFraction = when {
-                classicPanelVisible -> if (classicPanelEpgVisible) 0.72f else 0.5f
-                else -> 0f
-            },
+            webViewClipStartFraction = if (classicPanelVisible) classicPanelWidthFraction else 0f,
             modifier = Modifier
                 .focusRequester(focusRequester)
                 .focusable()
@@ -430,7 +429,8 @@ fun LeanbackMainContent(
                             else -> mainContentState.changeCurrentIptv(iptv)
                         }
                     },
-                    onEpgListVisibleChange = { classicPanelEpgVisible = it },
+                    onEpgListVisibleChange = {},
+                    onPanelWidthFraction = { classicPanelWidthFraction = it },
                     onClose = { mainContentState.isPanelVisible = false },
                     iptvFavoriteEnableProvider = { settingsViewModel.iptvChannelFavoriteEnable }
                 )

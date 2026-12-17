@@ -345,6 +345,11 @@ class LeanbackMedia3VideoPlayer(
         ioRetryCount = 0
         updatePositionJob?.cancel()
         updatePositionJob = null
+        // 播放中切走时最后一次布防的「停更重载」定时器还在跑：stop 后位置不再变化，
+        // 定时器会在 stallTimeout 后误触发 onCutoff，上层重放同一地址——
+        // 网页源(webview://)表现为“加载完播放后又重新加载一次”。必须一并撤销。
+        cutoffTimeoutJob?.cancel()
+        cutoffTimeoutJob = null
         runCatching {
             videoPlayer.stop()
             videoPlayer.clearMediaItems()

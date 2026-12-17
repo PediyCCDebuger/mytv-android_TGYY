@@ -47,6 +47,19 @@ class LeanbackMainViewModel : ViewModel() {
     private val failedIptv = mutableMapOf<String, String>()
     private val failedEpg = mutableMapOf<String, String>()
 
+    /**
+     * 内置默认源由本机网关（YspLiveService）提供，网关通过 Chaquopy 启动 Python，
+     * 需要数秒才能监听 127.0.0.1:8767。若在网关就绪前取址失败就直接判定失效，
+     * 最左侧「默认」源会永久消失。
+     * 默认源不能按用户添加源的方式“判失效后跳过”：它是 APP 的核心能力，
+     * 必须始终重试加载；首轮快速重试（约 30 秒）仍失败时给出明确提示，
+     * 之后转入低频（15 秒一次）后台持续重试，恢复后也提示一次。
+     */
+    private var defaultSourceRetryCount = 0
+    private var defaultSourceRetryJob: Job? = null
+    /** 首轮快速重试失败后是否已提示过：避免每轮重试都弹提示；恢复后复位 */
+    private var defaultSourceFailureNotified = false
+
     init {
         reload()
 
@@ -75,6 +88,9 @@ class LeanbackMainViewModel : ViewModel() {
      */
     private fun loadInitial() {
         initialJob?.cancel()
+        defaultSourceRetryJob?.cancel()
+        defaultSourceRetryCount = 0
+        defaultSourceFailureNotified = false
         sourceLoadJobs.values.forEach { it.second.cancel() }
         sourceLoadJobs.clear()
         epgJob?.cancel()
@@ -200,13 +216,45 @@ class LeanbackMainViewModel : ViewModel() {
 
             if (groupList != null) {
                 failedIptv.remove(source.id)
+                if (source.id == SP.DEFAULT_IPTV_SOURCE_ID) {
+                    defaultSourceRetryCount = 0
+                    if (defaultSourceFailureNotified) {
+                        defaultSourceFailureNotified = false
+                        emitToast("默认直播源已恢复")
+                    }
+                }
                 addLoadedSource(source, groupList)
+            } else if (source.id == SP.DEFAULT_IPTV_SOURCE_ID) {
+                // 默认源永不判失效：它是 APP 的核心能力，必须持续重试加载。
+                // 首轮（约 30 秒内 5 次）快速重试网关启动竞态；仍失败则明确提示，
+                // 之后每 15 秒后台重试一次直到恢复。
+                val firstRound = defaultSourceRetryCount < DEFAULT_SOURCE_MAX_RETRY
+                if (firstRound) defaultSourceRetryCount++ else defaultSourceRetryCount = DEFAULT_SOURCE_MAX_RETRY + 1
+                val delayMs = if (firstRound) 2000L * defaultSourceRetryCount else 15_000L
+                if (!firstRound && !defaultSourceFailureNotified) {
+                    defaultSourceFailureNotified = true
+                    emitToast("默认直播源加载失败，将持续重试；期间可先使用其他直播源")
+                }
+                defaultSourceRetryJob?.cancel()
+                defaultSourceRetryJob = viewModelScope.launch {
+                    delay(delayMs)
+                    if ((_uiState.value as? LeanbackMainUiState.Ready)?.iptvSources?.any { it.id == source.id } == true) return@launch
+                    if (SP.iptvSourceList.any { it.id == source.id && it.enabled && it.url == source.url }) {
+                        failedIptv.remove(source.id)
+                        launchSourceLoad(source)
+                    }
+                }
             } else {
                 failedIptv[source.id] = source.url
                 emitToast(sourceFailureMessage(source, "直播源"))
             }
         }
         sourceLoadJobs[source.id] = source.url to job
+    }
+
+    companion object {
+        /** 本机网关冷启动较慢，默认源最多重试 5 次（2+4+6+8+10s，覆盖约 30s 启动窗口） */
+        private const val DEFAULT_SOURCE_MAX_RETRY = 5
     }
 
     private fun addLoadedSource(source: MediaSource, groupList: IptvGroupList) {

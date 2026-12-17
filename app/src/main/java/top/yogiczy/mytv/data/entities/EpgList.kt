@@ -8,11 +8,46 @@ data class EpgList(
     val value: List<Epg> = emptyList(),
 ) : List<Epg> by value {
     companion object {
+        /** EPG 匹配时要剥离的画质/编码后缀（不区分大小写，从尾部反复剥离） */
+        private val EPG_QUALITY_SUFFIXES = arrayOf(
+            "4K", "8K", "超高清", "超清", "高清", "全高清", "蓝光", "标清",
+            "FHD", "UHD", "HD", "SD", "HEVC", "H265", "CHANNEL",
+        )
+
+        /**
+         * 频道名归一化键：去空白、去尾部画质后缀、转小写。
+         * 用于「江苏卫视4K」「江苏卫视超高清」这类频道复用「江苏卫视」的节目单。
+         */
+        fun epgMatchKey(name: String): String {
+            var s = name.trim().replace(" ", "").replace("\u3000", "")
+            var changed = true
+            while (changed && s.isNotEmpty()) {
+                changed = false
+                for (suffix in EPG_QUALITY_SUFFIXES) {
+                    if (s.length > suffix.length &&
+                        s.regionMatches(s.length - suffix.length, suffix, 0, suffix.length, ignoreCase = true)
+                    ) {
+                        s = s.substring(0, s.length - suffix.length)
+                        changed = true
+                    }
+                }
+            }
+            return s.lowercase()
+        }
+
+        /** 频道对应节目单：先精确匹配，再按归一化键模糊匹配（4K/高清频道共用基础频道的节目单） */
+        fun EpgList.firstForIptv(iptv: Iptv): Epg? {
+            firstOrNull { it.channel == iptv.channelName }?.let { return it }
+            val key = epgMatchKey(iptv.channelName)
+            if (key.isEmpty()) return null
+            return firstOrNull { epgMatchKey(it.channel) == key }
+        }
+
         /**
          * 当前节目/下一个节目
          */
         fun EpgList.currentProgrammes(iptv: Iptv): EpgProgrammeCurrent? {
-            return firstOrNull { it.channel == iptv.channelName }?.currentProgrammes()
+            return firstForIptv(iptv)?.currentProgrammes()
         }
 
         /**

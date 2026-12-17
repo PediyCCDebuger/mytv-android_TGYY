@@ -109,6 +109,9 @@ class LeanbackVideoPlayerState(
             hasFirstFrame = true
             webViewUrl = target
             webViewReloadKey += 1
+            // 清掉上一个 Media3 频道残留的元数据：否则菜单面板在网页源上
+            // 显示的是旧频道的分辨率。真实尺寸由 WebView 的 JS 桥上报。
+            metadata = LeanbackVideoPlayer.Metadata()
             instance.stop()
             // 网页源不走 Media3 的 onReady，需要手动通知：
             // 否则切台后临时频道信息面板会一直认为「加载完成」未触发而残留，

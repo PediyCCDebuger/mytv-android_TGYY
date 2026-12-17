@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yogiczy.mytv.data.entities.Epg
 import top.yogiczy.mytv.data.entities.Epg.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.EpgList
+import top.yogiczy.mytv.data.entities.EpgList.Companion.firstForIptv
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvList
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
@@ -107,8 +108,7 @@ fun LeanbackPanelIptvFavoriteList(
                     } else Modifier,
                     iptvProvider = { iptv },
                     currentProgrammeProvider = {
-                        epgListProvider().firstOrNull { epg -> epg.channel == iptv.channelName }
-                            ?.currentProgrammes()?.now
+                        epgListProvider().firstForIptv(iptv)?.currentProgrammes()?.now
                     },
                     showProgrammeProgressProvider = { showProgrammeProgressProvider() },
                     onIptvSelected = { onIptvSelected(iptv) },
@@ -136,9 +136,7 @@ fun LeanbackPanelIptvFavoriteList(
         onDismissRequest = { showEpgDialog = false },
         iptvProvider = { currentShowEpgIptv },
         epgProvider = {
-            epgListProvider().firstOrNull { epg ->
-                epg.channel == currentShowEpgIptv.channelName
-            } ?: Epg()
+            epgListProvider().firstForIptv(currentShowEpgIptv) ?: Epg()
         },
         modifier = Modifier
             .handleLeanbackKeyEvents(

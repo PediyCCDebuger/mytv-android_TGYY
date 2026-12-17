@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -35,6 +38,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import top.yogiczy.mytv.data.entities.Epg
 import top.yogiczy.mytv.data.entities.EpgList
+import top.yogiczy.mytv.data.entities.EpgList.Companion.firstForIptv
 import top.yogiczy.mytv.data.entities.EpgProgramme
 import top.yogiczy.mytv.data.entities.EpgProgrammeList
 import top.yogiczy.mytv.data.entities.Iptv
@@ -76,6 +80,8 @@ fun LeanbackClassicPanelScreen(
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
     onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
     onEpgListVisibleChange: (Boolean) -> Unit = {},
+    /** 面板实际占屏宽比例（含节目单），供网页源按真实宽度裁剪，避免硬编码留下黑块 */
+    onPanelWidthFraction: (Float) -> Unit = {},
     onClose: () -> Unit = {},
     autoCloseState: PanelAutoCloseState = rememberPanelAutoCloseState(
         timeout = Constants.UI_SCREEN_AUTO_CLOSE_DELAY,
@@ -106,6 +112,7 @@ fun LeanbackClassicPanelScreen(
             onIptvFavoriteToggle = onIptvFavoriteToggle,
             onProgrammeSelected = onProgrammeSelected,
             onEpgListVisibleChange = onEpgListVisibleChange,
+            onPanelWidthFraction = onPanelWidthFraction,
             onUserAction = { autoCloseState.active() },
         )
     }
@@ -168,6 +175,7 @@ private fun LeanbackClassicPanelScreenContent(
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
     onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
     onEpgListVisibleChange: (Boolean) -> Unit = {},
+    onPanelWidthFraction: (Float) -> Unit = {},
     onUserAction: () -> Unit = {},
 ) {
     val iptvGroupList = iptvGroupListProvider()
@@ -205,7 +213,22 @@ private fun LeanbackClassicPanelScreenContent(
         if (sourceJustSwitched) sourceJustSwitched = false
     }
 
-    Row(modifier = modifier) {
+    // 测量面板真实占屏宽度（含节目单展开后的宽度），用于网页源精确裁剪：
+    // 之前硬编码 0.5/0.72 与实际面板宽度不符，节目单展开后裁剪线落在面板右侧
+    // 却没贴住面板边缘，中间露出一条黑带。这里改为按实测宽度计算裁剪比例。
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    DisposableEffect(Unit) { onDispose { onPanelWidthFraction(0f) } }
+    Row(
+        modifier = modifier.onGloballyPositioned { coords ->
+            val screenWidthPx = with(density) { config.screenWidthDp.dp.toPx() }
+            // boundsInParent 的右边缘已含面板左侧 childPadding 偏移
+            val rightPx = coords.boundsInParent().right
+            if (screenWidthPx > 0f) {
+                onPanelWidthFraction((rightPx / screenWidthPx).coerceIn(0f, 1f))
+            }
+        }
+    ) {
         // 多个直播源时，最左侧显示源选择栏：遥控左键 / 鼠标可切换，
         // 右侧频道列表随之变化；节目单全源共用。
         if (hasSourceSelector) {
@@ -295,7 +318,7 @@ private fun LeanbackClassicPanelScreenContent(
 
         LeanbackVisible({ epgListVisible }) {
             LeanbackClassicPanelEpgList(
-                epgProvider = { epgListProvider().firstOrNull { it.channel == focusedIptv.channelName } },
+                epgProvider = { epgListProvider().firstForIptv(focusedIptv) ?: Epg() },
                 exitFocusRequesterProvider = { focusedIptvFocusRequester },
                 onProgrammeAction = { programme ->
                     onProgrammeSelected(focusedIptv, programme)

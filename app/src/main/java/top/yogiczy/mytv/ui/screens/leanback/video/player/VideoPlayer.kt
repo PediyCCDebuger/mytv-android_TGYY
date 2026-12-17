@@ -13,7 +13,8 @@ abstract class LeanbackVideoPlayer(
     private val coroutineScope: CoroutineScope,
 ) : Loggable() {
     private var loadTimeoutJob: Job? = null
-    private var cutoffTimeoutJob: Job? = null
+    // protected：子类 stop() 时需要撤销已布防的停更定时器，否则误触发 onCutoff 重放同一地址
+    protected var cutoffTimeoutJob: Job? = null
     private var currentPosition = -1L
 
     /**

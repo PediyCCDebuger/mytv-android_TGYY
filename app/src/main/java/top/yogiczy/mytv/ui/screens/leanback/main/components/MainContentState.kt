@@ -99,6 +99,11 @@ class LeanbackMainContentState(
         }
 
         videoPlayerState.onCutoff {
+            // 网页源(webview://)不经 Media3 解码，位置/停更检测对它无意义；
+            // 停更定时器若对网页源触发，会重放同一网页地址，
+            // 表现为「加载完播放后又重新加载一次」。直接忽略。
+            val currentUrl = _currentIptv.urlList.getOrNull(_currentIptvUrlIdx) ?: ""
+            if (currentUrl.trim().startsWith("webview://", ignoreCase = true)) return@onCutoff
             changeCurrentIptv(_currentIptv, _currentIptvUrlIdx)
         }
     }

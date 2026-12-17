@@ -56,14 +56,21 @@ fun LeanbackVideoScreen(
             },
         )
 
-        // webview:// 网页源：用 WebView 覆盖在视频层上方加载网页
-        state.webViewUrl?.let { webUrl ->
-            key(webUrl, state.webViewReloadKey) {
+        // webview:// 网页源：用 WebView 覆盖在视频层上方加载网页。
+        // key 只用 reloadKey：换台（url 变化）通过 update 复用同一个 WebView
+        // 直接 loadUrl，省去重建 WebView 进程/内核的开销，换台明显更快；
+        // 只有显式重载（reloadKey++）才整体重建。
+        if (state.webViewUrl != null) {
+            key(state.webViewReloadKey) {
                 LeanbackWebViewPlayer(
-                    url = webUrl,
+                    url = state.webViewUrl ?: "",
                     modifier = Modifier.fillMaxSize(),
                     hidden = webViewHidden,
                     clipStartFraction = webViewClipStartFraction,
+                    onVideoInfo = { w, h ->
+                        // 网页源不经 Media3，菜单面板的分辨率用网页视频真实尺寸
+                        state.metadata = state.metadata.copy(videoWidth = w, videoHeight = h)
+                    },
                 )
             }
         }
