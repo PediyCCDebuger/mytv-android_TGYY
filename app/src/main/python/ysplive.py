@@ -1117,6 +1117,21 @@ class Resolver :
             if self .state .device_wipe_count >=5 :
                 log ('[设备] 24小时内已自动换新身份 5 次，停止自动更换，请手动检查网络或设备',min_interval =60.0 )
                 return False 
+        # 换新前先探测云注册是否还能签发 guid：上游会间歇性停止为新设备
+        # 签发 guid（register 恒返回 result=2）。该状况下销毁旧身份等于设备
+        # 协议永久瘫痪——旧身份已被判 400 无法回滚，新身份又注册不上。
+        # 只有确认注册可用才执行换新；否则保留现有凭证（可能是内置释放的
+        # 有效凭证），等待凭证版本升级或上游恢复注册后自动恢复。
+        try :
+            probe_state =default_device_state ()
+            probe_identity =build_identity (probe_state .profile ,'dangbei' ,'1.4.1')
+            probe_guid =self .cloud_registration_flow (probe_identity ,probe_identity .x_uid )
+        except Exception :
+            probe_guid =''
+        if not probe_guid :
+            log ('[设备] 云注册当前无法签发 guid，跳过身份更换并保留现有设备凭证 (原因: %s)'%(reason [:80] ),min_interval =60.0 )
+            return False 
+        with self .state_lock :
             self .state .last_device_wipe_at =now 
             self .state .device_wipe_day =day 
             self .state .device_wipe_count +=1 
