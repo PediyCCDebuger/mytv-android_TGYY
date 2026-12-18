@@ -36,13 +36,33 @@ data class EpgList(
         }
 
         /** 频道对应节目单：先精确匹配，再按归一化键模糊匹配（4K/高清频道共用基础频道的节目单）。
-         *  名称命中但节目为空的条目（空壳频道）不作为最终结果，继续尝试匹配有节目的频道。 */
+         *  名称命中但节目为空、或节目全是过期数据的“空壳频道”不作为最终结果，
+         *  继续尝试匹配有当前节目的频道——多个互补源中基础频道常有当天数据，
+         *  而 4K 变体条目可能只有旧日期的节目。 */
         fun EpgList.firstForIptv(iptv: Iptv): Epg? {
-            val exact = firstOrNull { it.channel == iptv.channelName }
-            if (exact != null && exact.programmes.isNotEmpty()) return exact
+            fun Epg.hasCurrent(): Boolean = currentProgrammes() != null
             val key = epgMatchKey(iptv.channelName)
+            var emptyExact: Epg? = null
+
+            // 第一轮：优先选有“当前节目”的条目，精确名优先于模糊名
+            val exact = firstOrNull { it.channel == iptv.channelName }
+            if (exact != null) {
+                if (exact.hasCurrent()) return exact
+                if (exact.programmes.isNotEmpty()) emptyExact = exact
+            }
             if (key.isNotEmpty()) {
-                val fuzzy = firstOrNull { epgMatchKey(it.channel) == key && it.programmes.isNotEmpty() }
+                val fuzzyLive = firstOrNull {
+                    it !== exact && epgMatchKey(it.channel) == key && it.hasCurrent()
+                }
+                if (fuzzyLive != null) return fuzzyLive
+            }
+
+            // 第二轮：没有当前节目时，退回有任意节目的条目，精确名优先
+            if (emptyExact != null) return emptyExact
+            if (key.isNotEmpty()) {
+                val fuzzy = firstOrNull {
+                    it.channel != iptv.channelName && epgMatchKey(it.channel) == key && it.programmes.isNotEmpty()
+                }
                 if (fuzzy != null) return fuzzy
             }
             return exact

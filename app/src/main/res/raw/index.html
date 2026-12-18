@@ -37,7 +37,8 @@
 
         .source-badge {
             display: inline-block;
-            margin-left: 6px;
+            flex-shrink: 0;
+            white-space: nowrap;
             padding: 1px 6px;
             border-radius: 4px;
             font-size: 11px;
@@ -69,11 +70,11 @@
                                 <van-checkbox v-model="s.enabled"></van-checkbox>
                                 <div class="source-item-title">
                                     <b>{{ s.name || '未命名' }}</b>
-                                    <span v-if="i === 0" class="source-badge">内置默认</span>
                                 </div>
+                                <span v-if="i === 0" class="source-badge">内置默认</span>
                                 <van-button size="mini" :disabled="i === 0 || i <= 1" @click="moveIptv(i, -1)">↑</van-button>
                                 <van-button size="mini" :disabled="i === 0 || i >= iptvSources.length - 1" @click="moveIptv(i, 1)">↓</van-button>
-                                <van-button size="mini" :type="s.editing ? 'primary' : 'default'" plain :disabled="i === 0" @click="toggleIptvEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
+                                <van-button size="mini" type="primary" :disabled="i === 0" @click="toggleIptvEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
                                 <van-button size="mini" type="danger" :disabled="i === 0" @click="removeIptv(i)">删除</van-button>
                             </div>
                             <div v-show="i === 0 || s.editing">
@@ -105,7 +106,7 @@
                                 <div class="source-item-title"><b>{{ s.name || '未命名' }}</b></div>
                                 <van-button size="mini" :disabled="i <= 0" @click="moveEpg(i, -1)">↑</van-button>
                                 <van-button size="mini" :disabled="i >= epgSources.length - 1" @click="moveEpg(i, 1)">↓</van-button>
-                                <van-button size="mini" :type="s.editing ? 'primary' : 'default'" plain @click="toggleEpgEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
+                                <van-button size="mini" type="primary" @click="toggleEpgEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
                                 <van-button size="mini" type="danger" @click="removeEpg(i)">删除</van-button>
                             </div>
                             <div v-show="s.editing">
