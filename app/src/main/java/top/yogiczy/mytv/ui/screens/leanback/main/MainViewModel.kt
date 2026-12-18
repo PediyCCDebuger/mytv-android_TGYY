@@ -3,7 +3,9 @@ package top.yogiczy.mytv.ui.screens.leanback.main
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -98,6 +100,19 @@ class LeanbackMainViewModel : ViewModel() {
         failedEpg.clear()
 
         initialJob = viewModelScope.launch {
+            // 合并节目单缓存的读取（可达数 MB）放到 IO 线程，与直播源网络加载并行；
+            // 读完后仅在节目单仍为空时填充，绝不覆盖后台刷新结果，也不阻塞进入 Ready。
+            if (SP.epgEnable) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val cached = EpgRepository.readMergedCache()
+                    if (cached != null && cached.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            val ready = _uiState.value as? LeanbackMainUiState.Ready ?: return@withContext
+                            if (ready.epgList.isEmpty()) _uiState.value = ready.copy(epgList = cached)
+                        }
+                    }
+                }
+            }
             // 优先加载上次使用的源，启动后尽量回到上次观看的源
             val savedSourceId = SP.iptvCurrentSourceId
             val sources = SP.iptvSourceList.filter { it.enabled }.let { list ->
@@ -134,6 +149,7 @@ class LeanbackMainViewModel : ViewModel() {
             _uiState.value = LeanbackMainUiState.Ready(
                 iptvSources = entries,
                 currentSourceId = resolveCurrentSourceId(entries),
+                epgList = EpgList(),
             )
             entries.forEach { SP.iptvSourceUrlHistoryList += it.source.url }
 
@@ -333,7 +349,11 @@ class LeanbackMainViewModel : ViewModel() {
         failedEpg.keys.removeAll { id -> customById[id]?.url != failedEpg[id] }
         val pendingCustom = enabledCustom.filter { failedEpg[it.id] != it.url }
 
-        val merged = MutableListState(EpgList())
+        // 以当前已显示的节目单（含启动时读出的持久化合并缓存）为起点做增量合并，
+        // 保证后台刷新只增不减：某个源本次刷新失败时，不会把上次已缓存的完整节目单
+        // 覆盖成残缺结果。
+        val currentEpg = (_uiState.value as? LeanbackMainUiState.Ready)?.epgList ?: EpgList()
+        val merged = MutableListState(currentEpg)
 
         // 主源（用户自定义 + 默认）并发，各自独立超时
         val primaryTasks = mutableListOf<Pair<MediaSource?, String>>()
@@ -383,6 +403,11 @@ class LeanbackMainViewModel : ViewModel() {
     private fun publishEpg(epgList: EpgList) {
         val current = _uiState.value as? LeanbackMainUiState.Ready ?: return
         _uiState.value = current.copy(epgList = epgList)
+        // 合并结果落盘：后台边加载边合并，每次都把最新完整结果持久化，
+        // 下次启动即可同步读出立即显示，无需重新下载解析各源。
+        viewModelScope.launch(Dispatchers.IO) {
+            EpgRepository.writeMergedCache(epgList)
+        }
     }
 
     /** 返回 null 表示该节目单源加载失败/超时；空 EpgList 表示加载成功但没有匹配频道 */

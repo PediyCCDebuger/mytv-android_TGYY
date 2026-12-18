@@ -378,5 +378,35 @@ class EpgRepository(cacheKey: String = "") : FileCacheRepository("epg${cacheKey}
     companion object {
         /** 由 url 生成稳定的缓存键，保证多个 EPG 源各自独立缓存 */
         fun cacheKeyFor(url: String): String = "_" + (url.hashCode().toLong() and 0x7fffffff).toString(36)
+
+        /**
+         * 多源合并后的完整节目单持久化文件。
+         * 合并结果此前只存内存（MainViewModel.merged），每次启动都要重新下载+解析+合并
+         * 各源，导致进入频道后较长时间“无节目”。这里把最终合并结果落盘，
+         * 下次启动先同步读出立即显示，再后台增量刷新覆盖。
+         */
+        private const val MERGED_CACHE_FILE = "epg_merged_all.json"
+
+        fun readMergedCache(): EpgList? {
+            val file = CacheStorage.file(MERGED_CACHE_FILE)
+            if (!file.exists()) return null
+            return runCatching {
+                EpgList(Json.decodeFromString<List<Epg>>(file.readText()))
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+
+        fun writeMergedCache(epgList: EpgList) {
+            if (epgList.isEmpty()) return
+            runCatching {
+                val file = CacheStorage.file(MERGED_CACHE_FILE)
+                val tmp = File(file.parentFile, file.name + ".tmp")
+                tmp.writeText(Json.encodeToString(epgList.value))
+                if (file.exists()) file.delete()
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
     }
 }

@@ -2839,7 +2839,7 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family ='' ,playba
             if _java_http ()is None :
                 continue 
             try :
-                body ,final_url =_java_fetch_text (url ,hdrs ,6.0 ,fam )
+                body ,final_url =_java_fetch_text (url ,hdrs ,2.5 ,fam )
             except Exception :
                 body =None 
             if body :
@@ -2848,7 +2848,7 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family ='' ,playba
         else :
             try :
                 req =urllib .request .Request (url ,headers =hdrs )
-                with urllib .request .urlopen (req ,timeout =6 )as r :
+                with urllib .request .urlopen (req ,timeout =3 )as r :
                     body =r .read ().decode ()
                     final_url =r .geturl ()
                 # urllib 不暴露实际选用的族，拉取端交回自动选择以免错配
@@ -4717,11 +4717,16 @@ def ensure_channel (ch ):
             else :
                 return 
     if wait_only :
-        coalesce_refresh (ch .slug ,lambda :refresh_once (ch ,is_foreground =True ),timeout =6.0 )
+        # 等待窗口覆盖「取址(系统栈失败回退约3.4s) + 拉列表(约3s)」≈6.4s 的单次刷新，
+        # 取 8s：正常网络下前台能等到本次刷新完成直接出列表；网络不通时 8s 即返回，
+        # 交给播放器 4 次 IO 重试(0/3/6/9s) + 60s 快速失败分支，不干等、不撞 30s 加载超时。
+        # 曾用 12s：网络不通时每次都等满 12s，叠加播放器重试直接撞超时且明显拖慢首播。
+        coalesce_refresh (ch .slug ,lambda :refresh_once (ch ,is_foreground =True ),timeout =8.0 )
         return 
     try :
         if need_fetch :
-            coalesce_refresh (ch .slug ,lambda :refresh_once (ch ,is_foreground =True ),timeout =6.0 )
+            # 同步刷新等待窗口同样取 8s，理由见上面 wait_only 分支。
+            coalesce_refresh (ch .slug ,lambda :refresh_once (ch ,is_foreground =True ),timeout =8.0 )
         with ch .lock :
             has_data =bool (ch .segments or ch .bk_playlist )
         if thread_dead and has_data :
@@ -5315,6 +5320,14 @@ class Handler (BaseHTTPRequestHandler ):
                 _injected_range =False
                 if range_header :
                     extra ['Range']=header_value_clean (range_header )
+                elif _JCE_PRIMARY_CDN_RE .match (real_url ):
+                    # tlivecloud 对无上限 bytes=0- 会随机掐断（声明 3MB 实发 1.5MB），
+                    # 随后 1MB 步长慢速续传单片要 9~10s，播放器缓冲跟不上导致卡顿。
+                    # 实测带明确上限的小 Range 请求不被截断：首次只取 1MB，靠下面的
+                    # 续传循环按 total 补满，把单片压回秒级。仅限 tlivecloud，
+                    # 高码率设备协议分片（mobilelive）与带 Range 的回看不受影响。
+                    extra ['Range']='bytes=0-1048575'
+                    _injected_range =True
                 else :
                     extra ['Range']='bytes=0-'
                     _injected_range =True
@@ -5490,10 +5503,20 @@ class Handler (BaseHTTPRequestHandler ):
                             body .extend (chunk )
                     actual =len (body )
                     declared =None 
-                    try :
-                        declared =int (resp_headers ['content-length'])if 'content-length'in resp_headers else None 
-                    except ValueError :
-                        pass 
+                    # 分段首片是 206，Content-Length 只有本段长度(1MB)，真实总长在
+                    # Content-Range 的 /total 里。必须优先读 total，否则会把 1MB 段
+                    # 当成完整分片直接交付，播放器拿到残缺 TS 会卡死。
+                    _m_total =re .search (r'/(\d+)\s*$',resp_headers .get ('content-range',''))
+                    if _m_total :
+                        try :
+                            declared =int (_m_total .group (1 ))
+                        except ValueError :
+                            pass 
+                    if declared is None :
+                        try :
+                            declared =int (resp_headers ['content-length'])if 'content-length'in resp_headers else None 
+                        except ValueError :
+                            pass 
                     status =resp .status 
                     truncated =bool (declared and actual and declared >actual *1.05 )
                     # 续传按「从头累计」的字节偏移进行，只处理起点为 0 的响应；
@@ -5526,7 +5549,7 @@ class Handler (BaseHTTPRequestHandler ):
                                 _save_h =headers 
                                 headers =_comp_hdrs 
                                 try :
-                                    _rc ,_rr =_open_ts (real_url if _comp_scheme !='http'else alt_url ,min (6.0 ,_left ),_comp_fam if _comp_fam not in (None ,'None')else None )
+                                    _rc ,_rr =_open_ts (real_url if _comp_scheme !='http'else alt_url ,min (3.0 ,_left ),_comp_fam if _comp_fam not in (None ,'None')else None )
                                 finally :
                                     headers =_save_h 
                                 if _rr is None or _rr .status !=206 :
