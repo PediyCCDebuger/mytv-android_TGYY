@@ -72,10 +72,13 @@
                                     <b>{{ s.name || '未命名' }}</b>
                                 </div>
                                 <span v-if="i === 0" class="source-badge">内置默认</span>
-                                <van-button size="mini" :disabled="i === 0 || i <= 1" @click="moveIptv(i, -1)">↑</van-button>
-                                <van-button size="mini" :disabled="i === 0 || i >= iptvSources.length - 1" @click="moveIptv(i, 1)">↓</van-button>
-                                <van-button size="mini" type="primary" :disabled="i === 0" @click="toggleIptvEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
-                                <van-button size="mini" type="danger" :disabled="i === 0" @click="removeIptv(i)">删除</van-button>
+                                <!-- 内置默认源不可移动/编辑/删除：隐藏这组恒禁用按钮，给名称与徽标留出空间，避免窄屏名称被挤截断 -->
+                                <template v-if="i > 0">
+                                    <van-button size="mini" :disabled="i <= 1" @click="moveIptv(i, -1)">↑</van-button>
+                                    <van-button size="mini" :disabled="i >= iptvSources.length - 1" @click="moveIptv(i, 1)">↓</van-button>
+                                    <van-button size="mini" type="primary" @click="toggleIptvEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
+                                    <van-button size="mini" type="danger" @click="removeIptv(i)">删除</van-button>
+                                </template>
                             </div>
                             <div v-show="i === 0 || s.editing">
                                 <van-field v-model="s.name" label="名称" placeholder="例如：电信源" :disabled="i === 0"></van-field>
