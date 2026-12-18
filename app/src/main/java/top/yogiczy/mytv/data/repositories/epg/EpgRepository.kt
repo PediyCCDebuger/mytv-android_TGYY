@@ -70,6 +70,13 @@ class EpgRepository(cacheKey: String = "") : FileCacheRepository("epg${cacheKey}
         val programmesMap = LinkedHashMap<String, MutableList<EpgProgramme>>()
         val channelNames = LinkedHashMap<String, String>()
 
+        // 预过滤按归一化键匹配（剥离 4K/高清等后缀、去空白、转小写）：
+        // 直播源是「广东卫视4K」而节目单只有「广东卫视」、或反过来时，
+        // 精确名单过滤会把有用的 EPG 频道整路丢掉，导致 4K 频道无节目单。
+        val filteredKeys: Set<String> =
+            if (filteredChannels.isEmpty()) emptySet()
+            else filteredChannels.map { EpgList.epgMatchKey(it) }.filter { it.isNotEmpty() }.toHashSet()
+
         val timeFormat = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.getDefault())
         var sawTvRoot = false
         var sawChannel = false
@@ -97,7 +104,9 @@ class EpgRepository(cacheKey: String = "") : FileCacheRepository("epg${cacheKey}
                             }
                         } catch (_: Exception) {
                         }
-                        if (filteredChannels.isEmpty() || filteredChannels.contains(channelName)) {
+                        if (filteredKeys.isEmpty() ||
+                            (channelName.isNotEmpty() && filteredKeys.contains(EpgList.epgMatchKey(channelName)))
+                        ) {
                             channelNames[channelId] = channelName
                             programmesMap.putIfAbsent(channelId, mutableListOf())
                         }
@@ -221,7 +230,9 @@ class EpgRepository(cacheKey: String = "") : FileCacheRepository("epg${cacheKey}
     }
 
     private fun filterStatusKey(filteredChannels: List<String>): String =
-        filteredChannels.sorted().joinToString("\n")
+        // v2：预过滤从精确名单改为归一化键匹配，旧缓存按旧规则过滤可能缺频道，
+        // 键里带版本号让所有旧缓存自然失效一次
+        "v2\n" + filteredChannels.sorted().joinToString("\n")
 
     /**
      * 获取节目单。

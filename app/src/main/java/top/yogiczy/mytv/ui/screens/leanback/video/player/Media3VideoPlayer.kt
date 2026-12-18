@@ -41,6 +41,10 @@ class LeanbackMedia3VideoPlayer(
         // 用户不用手动换台。总等待仍约 12 秒，和原来"十来秒"的体感一致。
         private const val IO_RETRY_MAX = 4
         private const val IO_RETRY_DELAY_MS = 3000L
+
+        // 解码错误自恢复重试上限：坏分片/解码器抖动通常重载即可恢复，
+        // 连续两次仍失败才认为设备确实不支持该编码格式
+        private const val DECODE_RETRY_MAX = 2
     }
 
     private val videoPlayer = ExoPlayer.Builder(
@@ -59,6 +63,9 @@ class LeanbackMedia3VideoPlayer(
     // 此时内核会在数秒内自行恢复；播放器需要有限次重试而不是直接卡在失败画面。
     private var ioRetryCount = 0
     private var ioRetryJob: Job? = null
+    // 解码错误自恢复：计数在换台（prepare countRetry=true）时归零
+    private var decodeRetryCount = 0
+    private var decodeRetryJob: Job? = null
     // 重试后要从直播边缘起播，避免重播窗口里的旧分片（表现为「播一下又重复一遍」）。
     // 注意：这条规则只对直播成立；回看是 VOD，seekToDefaultPosition 会跳回列表
     // 第一片，正是「回看开头播一下又重播一遍」的原因。
@@ -77,6 +84,8 @@ class LeanbackMedia3VideoPlayer(
         if (countRetry) {
             ioRetryJob?.cancel()
             ioRetryCount = 0
+            decodeRetryJob?.cancel()
+            decodeRetryCount = 0
             seekLiveOnReady = false
             resumePositionMs = 0L
         }
@@ -170,8 +179,28 @@ class LeanbackMedia3VideoPlayer(
                     }
                 }
             } else if (isDecodingError(ex.errorCode)) {
+                // 播放中的瞬时解码失败（上游坏分片、解码器抖动）先重载自恢复：
+                // 换台再切回能正常看，说明流本身没问题，不该停在错误画面。
+                val uri = videoPlayer.currentMediaItem?.localConfiguration?.uri
+                if (uri != null && decodeRetryCount < DECODE_RETRY_MAX) {
+                    val failedAt = videoPlayer.currentPosition
+                    decodeRetryCount += 1
+                    decodeRetryJob?.cancel()
+                    decodeRetryJob = coroutineScope.launch {
+                        delay(IO_RETRY_DELAY_MS * decodeRetryCount)
+                        prepare(
+                            uri,
+                            countRetry = false,
+                            seekLive = true,
+                            resumeAtMs = failedAt,
+                        )
+                    }
+                    triggerError(null)
+                    triggerBuffering(true)
+                    return
+                }
                 // 4K/HEVC/10bit 频道在不支持硬解的设备（如 x86 模拟器）上会解码失败黑屏。
-                // 给出明确提示，避免用户误以为是无信号或网络问题。
+                // 连续重试仍失败才给出明确提示，避免用户误以为是无信号或网络问题。
                 triggerError(PlaybackException.DECODER_UNSUPPORTED)
             } else if (isRecoverableIoError(ex.errorCode) && ioRetryCount < IO_RETRY_MAX) {
                 // 403/500/连接失败多为内核瞬时未就绪或上游抖动，等内核刷新后重拉播放列表。

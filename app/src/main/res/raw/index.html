@@ -13,6 +13,38 @@
             color: #f5f5f5;
             background-color: black;
         }
+
+        /* 源条目头部：勾选框/标题/操作按钮一行对齐，标题过长截断 */
+        .source-item-head {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 10px 16px 0;
+        }
+
+        .source-item-title {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .source-item-head .van-button {
+            flex-shrink: 0;
+            margin-left: 0;
+        }
+
+        .source-badge {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 6px;
+            border-radius: 4px;
+            font-size: 11px;
+            background: rgba(0, 128, 255, 0.12);
+            color: #1989fa;
+            vertical-align: middle;
+        }
     </style>
 </head>
 
@@ -41,11 +73,14 @@
                                 </div>
                                 <van-button size="mini" :disabled="i === 0 || i <= 1" @click="moveIptv(i, -1)">↑</van-button>
                                 <van-button size="mini" :disabled="i === 0 || i >= iptvSources.length - 1" @click="moveIptv(i, 1)">↓</van-button>
-                                <van-button size="mini" type="danger" :disabled="i === 0" @click="removeIptv(i)">删</van-button>
+                                <van-button size="mini" :type="s.editing ? 'primary' : 'default'" plain :disabled="i === 0" @click="toggleIptvEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
+                                <van-button size="mini" type="danger" :disabled="i === 0" @click="removeIptv(i)">删除</van-button>
                             </div>
-                            <van-field v-model="s.name" label="名称" placeholder="例如：电信源" :disabled="i === 0"></van-field>
-                            <van-field v-model="s.url" label="链接" type="textarea" rows="2" :disabled="i === 0"
-                                :placeholder="i === 0 ? '内置默认源不可修改' : 'm3u / tvbox 链接'"></van-field>
+                            <div v-show="i === 0 || s.editing">
+                                <van-field v-model="s.name" label="名称" placeholder="例如：电信源" :disabled="i === 0"></van-field>
+                                <van-field v-model="s.url" label="链接" type="textarea" rows="2" :disabled="i === 0"
+                                    :placeholder="i === 0 ? '内置默认源不可修改' : 'm3u / tvbox 链接'"></van-field>
+                            </div>
                         </div>
                         <van-cell title="＋ 添加直播源" clickable @click="addIptv"></van-cell>
                         <van-cell title="直播源设置">
@@ -70,11 +105,14 @@
                                 <div class="source-item-title"><b>{{ s.name || '未命名' }}</b></div>
                                 <van-button size="mini" :disabled="i <= 0" @click="moveEpg(i, -1)">↑</van-button>
                                 <van-button size="mini" :disabled="i >= epgSources.length - 1" @click="moveEpg(i, 1)">↓</van-button>
-                                <van-button size="mini" type="danger" @click="removeEpg(i)">删</van-button>
+                                <van-button size="mini" :type="s.editing ? 'primary' : 'default'" plain @click="toggleEpgEdit(s)">{{ s.editing ? '收起' : '编辑' }}</van-button>
+                                <van-button size="mini" type="danger" @click="removeEpg(i)">删除</van-button>
                             </div>
-                            <van-field v-model="s.name" label="名称" placeholder="例如：自定义EPG"></van-field>
-                            <van-field v-model="s.url" label="链接" type="textarea" rows="2"
-                                placeholder="xml / xml.gz 链接"></van-field>
+                            <div v-show="s.editing">
+                                <van-field v-model="s.name" label="名称" placeholder="例如：自定义EPG"></van-field>
+                                <van-field v-model="s.url" label="链接" type="textarea" rows="2"
+                                    placeholder="xml / xml.gz 链接"></van-field>
+                            </div>
                         </div>
                         <van-cell title="＋ 添加节目单源" clickable @click="addEpg"></van-cell>
                         <van-cell title="节目单源设置">
@@ -176,8 +214,8 @@
                     try {
                         const v = JSON.parse(raw || '[]')
                         if (!Array.isArray(v)) return []
-                        // 兼容旧数据：未显式带 enabled 字段时按启用处理
-                        return v.map(s => ({ ...s, enabled: s.enabled !== false }))
+                        // 兼容旧数据：未显式带 enabled 字段时按启用处理；编辑区默认收起
+                        return v.map(s => ({ ...s, enabled: s.enabled !== false, editing: false }))
                     } catch (e) { return [] }
                 }
                 function syncFromSettings() {
@@ -187,11 +225,14 @@
                 function newId(prefix) { return prefix + '_' + Date.now() + '_' + Math.floor(Math.random() * 1000) }
 
                 function addIptv() {
-                    iptvSources.value = [...iptvSources.value, { id: newId('s'), name: '', url: '', enabled: true }]
+                    iptvSources.value = [...iptvSources.value, { id: newId('s'), name: '', url: '', enabled: true, editing: true }]
                 }
                 function removeIptv(i) {
                     if (i === 0) return
                     iptvSources.value = iptvSources.value.filter((_, idx) => idx !== i)
+                }
+                function toggleIptvEdit(s) {
+                    s.editing = !s.editing
                 }
                 function moveIptv(i, d) {
                     const j = i + d
@@ -203,10 +244,13 @@
                 }
 
                 function addEpg() {
-                    epgSources.value = [...epgSources.value, { id: newId('e'), name: '', url: '', enabled: true }]
+                    epgSources.value = [...epgSources.value, { id: newId('e'), name: '', url: '', enabled: true, editing: true }]
                 }
                 function removeEpg(i) {
                     epgSources.value = epgSources.value.filter((_, idx) => idx !== i)
+                }
+                function toggleEpgEdit(s) {
+                    s.editing = !s.editing
                 }
                 function moveEpg(i, d) {
                     const j = i + d
@@ -220,8 +264,14 @@
                 async function saveSourceList(kind) {
                     const isIptv = kind === 'iptv'
                     const list = isIptv ? iptvSources.value : epgSources.value
-                    // 过滤空白链接项（保留内置默认源）
-                    const cleaned = list.filter((s, i) => i === 0 || (s.url && s.url.trim()))
+                    // 过滤空白链接项（保留内置默认源），并剔除仅用于页面交互的 editing 标记
+                    const cleaned = list
+                        .filter((s, i) => i === 0 || (s.url && s.url.trim()))
+                        .map(s => {
+                            const item = { ...s }
+                            delete item.editing
+                            return item
+                        })
                     if (isIptv) {
                         settings.value.iptvSourceList = JSON.stringify(cleaned)
                         iptvSources.value = cleaned
@@ -292,9 +342,11 @@
                     addIptv,
                     removeIptv,
                     moveIptv,
+                    toggleIptvEdit,
                     addEpg,
                     removeEpg,
                     moveEpg,
+                    toggleEpgEdit,
                     saveIptv,
                     saveEpg,
                 }

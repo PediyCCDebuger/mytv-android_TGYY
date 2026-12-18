@@ -35,12 +35,17 @@ data class EpgList(
             return s.lowercase()
         }
 
-        /** 频道对应节目单：先精确匹配，再按归一化键模糊匹配（4K/高清频道共用基础频道的节目单） */
+        /** 频道对应节目单：先精确匹配，再按归一化键模糊匹配（4K/高清频道共用基础频道的节目单）。
+         *  名称命中但节目为空的条目（空壳频道）不作为最终结果，继续尝试匹配有节目的频道。 */
         fun EpgList.firstForIptv(iptv: Iptv): Epg? {
-            firstOrNull { it.channel == iptv.channelName }?.let { return it }
+            val exact = firstOrNull { it.channel == iptv.channelName }
+            if (exact != null && exact.programmes.isNotEmpty()) return exact
             val key = epgMatchKey(iptv.channelName)
-            if (key.isEmpty()) return null
-            return firstOrNull { epgMatchKey(it.channel) == key }
+            if (key.isNotEmpty()) {
+                val fuzzy = firstOrNull { epgMatchKey(it.channel) == key && it.programmes.isNotEmpty() }
+                if (fuzzy != null) return fuzzy
+            }
+            return exact
         }
 
         /**
