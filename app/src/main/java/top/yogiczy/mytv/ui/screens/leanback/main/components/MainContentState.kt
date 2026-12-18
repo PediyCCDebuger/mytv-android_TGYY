@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.entities.Iptv
@@ -28,7 +29,7 @@ import kotlin.math.max
 
 @Stable
 class LeanbackMainContentState(
-    coroutineScope: CoroutineScope,
+    private val coroutineScope: CoroutineScope,
     private val videoPlayerState: LeanbackVideoPlayerState,
     private var iptvGroupList: IptvGroupList,
 ) : Loggable() {
@@ -59,6 +60,27 @@ class LeanbackMainContentState(
             _isTempPanelVisible = value
         }
 
+    /** 临时频道面板的自动隐藏任务。由点亮面板的地方统一布防，
+     *  不再单点依赖播放器 onReady（首次启动监听未注册、1.5s 内换源都会让它丢失）。 */
+    private var tempPanelHideJob: Job? = null
+
+    /**
+     * 点亮左下角临时频道面板后调用：延迟 [Constants.UI_TEMP_PANEL_SCREEN_SHOW_DURATION] 自动收起。
+     * 每次调用都取消上一次任务，以最后一次点亮为准；若期间频道被再次切换（名字或地址序号变化），
+     * 旧任务放弃隐藏，由新频道自己的点亮流程重新布防，避免把正在显示的新频道面板误关掉。
+     */
+    private fun scheduleHideTempPanel() {
+        tempPanelHideJob?.cancel()
+        val name = _currentIptv.name
+        val urlIdx = _currentIptvUrlIdx
+        tempPanelHideJob = coroutineScope.launch {
+            delay(Constants.UI_TEMP_PANEL_SCREEN_SHOW_DURATION)
+            if (name == _currentIptv.name && urlIdx == _currentIptvUrlIdx) {
+                _isTempPanelVisible = false
+            }
+        }
+    }
+
     private var _isQuickPanelVisible by mutableStateOf(false)
     var isQuickPanelVisible
         get() = _isQuickPanelVisible
@@ -72,14 +94,8 @@ class LeanbackMainContentState(
         })
 
         videoPlayerState.onReady {
-            coroutineScope.launch {
-                val name = _currentIptv.name
-                val urlIdx = _currentIptvUrlIdx
-                delay(Constants.UI_TEMP_PANEL_SCREEN_SHOW_DURATION)
-                if (name == _currentIptv.name && urlIdx == _currentIptvUrlIdx) {
-                    _isTempPanelVisible = false
-                }
-            }
+            // 面板真正出画面后再统一布防隐藏（首帧到达是更稳定的计时起点）
+            scheduleHideTempPanel()
 
             // 记忆可播放的域名
             SP.iptvPlayableHostList += getUrlHost(_currentIptv.urlList[_currentIptvUrlIdx])
@@ -154,6 +170,10 @@ class LeanbackMainContentState(
         log.d("播放${iptv.name}（${_currentIptvUrlIdx + 1}/${_currentIptv.urlList.size}）: $url")
 
         videoPlayerState.prepare(url)
+
+        // 兜底：即便播放器始终不触发 onReady（首次启动监听未注册、网页源同步 ready 丢失、
+        // 或反复换源让校验失败），面板也一定会在这里布防的定时器到期后自动收起。
+        scheduleHideTempPanel()
     }
 
     /**
