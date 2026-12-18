@@ -133,6 +133,10 @@ class LeanbackMainViewModel : ViewModel() {
                 if (groupList != null) {
                     loaded += IptvSourceEntry(source, groupList)
                     break
+                } else if (source.id == SP.DEFAULT_IPTV_SOURCE_ID) {
+                    // 默认源是核心能力，永不判失效：即使初次加载失败也不写入 failedIptv，
+                    // 让它进入进入主界面后的后台重试链（launchSourceLoad）持续重试直到恢复。
+                    initialFailures += sourceFailureMessage(source, "直播源")
                 } else {
                     failedIptv[source.id] = source.url
                     initialFailures += sourceFailureMessage(source, "直播源")
@@ -302,15 +306,25 @@ class LeanbackMainViewModel : ViewModel() {
 
     private suspend fun loadOneIptvWithTimeout(source: MediaSource): IptvGroupList? {
         return try {
-            // 自定义源：每次加载与远端 hash 对比，仅远端非空且格式正确时更新缓存；
-            // 内置默认源保持原有缓存策略不变。
             val isDefaultSource = source.id == SP.DEFAULT_IPTV_SOURCE_ID
+            // 内置默认源读随包固化的 assets/default_all.m3u：完全本地、瞬时可读，
+            // 不再等网关 8767 端口就绪，也不走网络 —— 从根上消除“加载默认源失败/超时”。
+            // 播放地址仍指向本机网关的 /xxx.m3u8 与 /proxy.ts，网关在后台异步启动不影响列表展示。
+            if (isDefaultSource) {
+                return withTimeoutOrNull(Constants.IPTV_SOURCE_LOAD_TIMEOUT) {
+                    IptvRepository().getBuiltinGroupList(
+                        assetName = Constants.DEFAULT_IPTV_ASSET,
+                        simplify = SP.iptvSourceSimplify,
+                    )
+                }?.takeIf { it.isNotEmpty() }
+            }
+            // 自定义源：每次加载与远端 hash 对比，仅远端非空且格式正确时更新缓存；
             withTimeoutOrNull(Constants.IPTV_SOURCE_LOAD_TIMEOUT + 3_000L) {
                 IptvRepository(cacheKey = IptvRepository.cacheKeyFor(source.url)).getIptvGroupList(
                     sourceUrl = source.url,
                     cacheTime = SP.iptvSourceCacheTime,
                     simplify = SP.iptvSourceSimplify,
-                    verifyRemoteHash = !isDefaultSource,
+                    verifyRemoteHash = true,
                 )
             }?.takeIf { it.isNotEmpty() }
         } catch (ex: CancellationException) {
@@ -349,6 +363,9 @@ class LeanbackMainViewModel : ViewModel() {
         failedEpg.keys.removeAll { id -> customById[id]?.url != failedEpg[id] }
         val pendingCustom = enabledCustom.filter { failedEpg[it.id] != it.url }
 
+        // 内置互补源可由 assets/InitialConfig.json 覆盖（内置源失效时改配置重装即可换源）
+        val builtinExtraUrls = SP.epgBuiltinExtraUrls
+
         // 以当前已显示的节目单（含启动时读出的持久化合并缓存）为起点做增量合并，
         // 保证后台刷新只增不减：某个源本次刷新失败时，不会把上次已缓存的完整节目单
         // 覆盖成残缺结果。
@@ -369,11 +386,18 @@ class LeanbackMainViewModel : ViewModel() {
                         results.send(source to loadOneEpg(url, filteredChannels, verifyAlways = source != null))
                     }
                 }
+                var firstPublished = false
                 repeat(primaryTasks.size) {
                     val (source, list) = results.receive()
                     if (list != null && list.isNotEmpty()) {
                         merged.value = merged.value.mergeFrom(list)
-                        publishEpg(merged.value)
+                        // 只在第一个源成功时发布一次，尽快给用户看到节目单；
+                        // 后续合并累积到末尾统一发布，避免每个源都触发一次全界面重组
+                        // （每次重组都要遍历近 10 万条节目，低性能设备上会卡顿）。
+                        if (!firstPublished) {
+                            publishEpg(merged.value)
+                            firstPublished = true
+                        }
                     } else if (list == null && source != null) {
                         failedEpg[source.id] = source.url
                         emitToast(sourceFailureMessage(source, "节目单源"))
@@ -386,7 +410,7 @@ class LeanbackMainViewModel : ViewModel() {
         // 互补源：内置互补接口后台错峰加载，边加载边合并
         // （用户自定义源已在主源阶段加载并合并，此处不重复下载）
         val loadedUrls = primaryTasks.map { it.second }.toSet()
-        val extraUrls = Constants.EPG_BUILTIN_EXTRA_URLS
+        val extraUrls = builtinExtraUrls
             .filter { it !in loadedUrls }
             .distinct()
         extraUrls.forEach { url ->
@@ -395,7 +419,20 @@ class LeanbackMainViewModel : ViewModel() {
             val list = loadOneEpg(url, filteredChannels, verifyAlways = false)
             if (list != null && list.isNotEmpty()) {
                 merged.value = merged.value.mergeFrom(list)
-                publishEpg(merged.value)
+            }
+        }
+
+        // 所有源合并完毕后，统一发布一次最终节目单（前面只在首个源到达时发布过一次）。
+        publishEpg(merged.value)
+
+        // 合并缓存落盘：整轮（主源 + 互补源）全部合并完只写一次，而不是每合并
+        // 一个源就重写一遍几 MB 文件。旧逻辑在低性能设备上连续写 5 次
+        // 8MB 文件 + 每轮对近 10 万条节目做全量去重排序，直接把主线程和 IO 拖满，
+        // 表现为「按遥控器加载频道列表明显变迟缓」。
+        val finalEpg = merged.value
+        if (finalEpg.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                EpgRepository.writeMergedCache(finalEpg)
             }
         }
     }
@@ -403,11 +440,6 @@ class LeanbackMainViewModel : ViewModel() {
     private fun publishEpg(epgList: EpgList) {
         val current = _uiState.value as? LeanbackMainUiState.Ready ?: return
         _uiState.value = current.copy(epgList = epgList)
-        // 合并结果落盘：后台边加载边合并，每次都把最新完整结果持久化，
-        // 下次启动即可同步读出立即显示，无需重新下载解析各源。
-        viewModelScope.launch(Dispatchers.IO) {
-            EpgRepository.writeMergedCache(epgList)
-        }
     }
 
     /** 返回 null 表示该节目单源加载失败/超时；空 EpgList 表示加载成功但没有匹配频道 */

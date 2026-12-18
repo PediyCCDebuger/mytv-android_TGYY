@@ -209,9 +209,13 @@ fun LeanbackMainContent(
                         else mainContentState.changeCurrentIptvToNext()
                     },
                     onLeft = {
-                        // 回看：左右键快退/快进；直播仍为多源切换
+                        // 回看：左右键快退/快进
                         if (videoPlayerState.isCatchup) {
                             videoPlayerState.seekBy(-SP.videoPlayerSeekStepMs)
+                        }
+                        // 默认源连续失败进入兜底态：左右键在默认/备用源间切换
+                        else if (mainContentState.fallbackArmed) {
+                            mainContentState.toggleFallbackSource()
                         } else if (mainContentState.currentIptv.urlList.size > 1) {
                             mainContentState.changeCurrentIptv(
                                 iptv = mainContentState.currentIptv,
@@ -228,6 +232,10 @@ fun LeanbackMainContent(
                     onRight = {
                         if (videoPlayerState.isCatchup) {
                             videoPlayerState.seekBy(SP.videoPlayerSeekStepMs)
+                        }
+                        // 默认源连续失败进入兜底态：左右键在默认/备用源间切换
+                        else if (mainContentState.fallbackArmed) {
+                            mainContentState.toggleFallbackSource()
                         } else if (mainContentState.currentIptv.urlList.size > 1) {
                             mainContentState.changeCurrentIptv(
                                 iptv = mainContentState.currentIptv,

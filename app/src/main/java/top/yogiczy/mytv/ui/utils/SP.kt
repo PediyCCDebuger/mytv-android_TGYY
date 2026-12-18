@@ -97,6 +97,9 @@ object SP {
         /** 节目单多源配置（JSON List<MediaSource>） */
         EPG_SOURCE_LIST,
 
+        /** 内置互补节目单源（JSON 数组字符串；可由 assets/InitialConfig.json 覆盖） */
+        EPG_BUILTIN_EXTRA_LIST,
+
         /** 节目预约列表（JSON） */
         EPG_RESERVATION_LIST,
 
@@ -268,6 +271,20 @@ object SP {
             return list
         }
         set(value) = sp.edit().putString(KEY.EPG_SOURCE_LIST.name, sourceListJson.encodeToString(value)).apply()
+
+    /**
+     * 内置互补节目单源列表（后台错峰加载，与自定义源合并去重）。
+     * 默认取 Constants.EPG_BUILTIN_EXTRA_URLS；可由 assets/InitialConfig.json 首次导入覆盖，
+     * 这样内置源失效时朋友改初始配置重装即可换源，无需改代码。
+     */
+    var epgBuiltinExtraUrls: List<String>
+        get() {
+            val raw = sp.getString(KEY.EPG_BUILTIN_EXTRA_LIST.name, "") ?: ""
+            return if (raw.isBlank()) Constants.EPG_BUILTIN_EXTRA_URLS
+            else runCatching { sourceListJson.decodeFromString<List<String>>(raw) }
+                .getOrDefault(Constants.EPG_BUILTIN_EXTRA_URLS)
+        }
+        set(value) = sp.edit().putString(KEY.EPG_BUILTIN_EXTRA_LIST.name, sourceListJson.encodeToString(value)).apply()
 
     /** 是否启用数字选台 */
     var iptvChannelNoSelectEnable: Boolean

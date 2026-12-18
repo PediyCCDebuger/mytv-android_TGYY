@@ -1,0 +1,115 @@
+{
+  // ============================================================
+  // 我的电视 —— 初始配置文件
+  // ------------------------------------------------------------
+  // 用途：APP 全新安装后第一次启动时读取本文件，生成该 APP 自己的配置。
+  //      之后即使本文件变化，也不会再覆盖你的设置（除非清除 APP 数据后重装）。
+  //
+  // 修改方法：用 MT 管理器 / 解压软件打开 APK，替换 assets/InitialConfig.json，
+  //      重新签名安装即可。最常见的用途是内置 EPG 失效时更换节目单地址。
+  //
+  // 说明：
+  //   - 支持 // 行注释，注释可随意删改，不影响解析；
+  //   - 只写你想改的项；没写的项保持 APP 内置默认值；
+  //   - 类型：true/false 为布尔，数字不加引号，网址/文本加双引号；
+  //   - 若改错导致无法解析，APP 会回退到内置默认配置，不会崩溃。
+  // ============================================================
+
+  "epg": {
+    // 是否启用节目单
+    "enabled": true,
+
+    // 主节目单地址（国内央视/卫视，tvg-id 匹配频道）
+    "xmlUrl": "https://epg.136605.xyz/9days.xml.gz",
+
+    // 内置互补节目单源：同一频道缺节目/缺某天时由这些源补齐。
+    // 【内置 EPG 失效时，重点改这里】换成任意可用的 xml.gz 地址即可。
+    "builtinExtraUrls": [
+      "https://tv.evorit.dpdns.org/epgphp/t.xml.gz",
+      "https://epg.webnet.cloudns.pro/epg/epg.xml.gz",
+      "https://epg.zsdc.eu.org/t.xml.gz",
+      "https://gh-proxy.org/raw.githubusercontent.com/kuke31/xmlgz/main/all.xml.gz"
+    ],
+
+    // 自定义节目单源（与上面的互补源一起后台加载、自动合并去重）。
+    // 每个源都要用花括号 { } 包起来，里面四个字段：
+    //   id      = 唯一标识，自己起的英文名，几个源之间不要重复
+    //   name    = 显示名称，随便写
+    //   url     = 节目单地址（.xml 或 .xml.gz），必填
+    //   enabled = true 启用 / false 暂时停用
+    // 加多个源时，每行末尾加英文逗号 , 最后一行不加。照抄示例（两个源）：
+    // "sources": [
+    //   {"id":"epg1","name":"我的节目单","url":"http://example.com/epg.xml.gz","enabled":true},
+    //   {"id":"epg2","name":"备用节目单","url":"http://example.com/epg2.xml.gz","enabled":false}
+    // ],
+    // 不需要自定义就保持下面的 [] 空数组。
+    "sources": [],
+
+    // 刷新时间阈值（小时）：不到该点数不刷新
+    "refreshTimeThreshold": 2
+  },
+
+  "iptv": {
+    // 自定义直播源列表。内置默认源固定排第一、无需在此填写。
+    // 每个源都要用花括号 { } 包起来，里面四个字段：
+    //   id      = 唯一标识，自己起的英文名，几个源之间不要重复
+    //   name    = 显示名称，会在「直播源」切换栏里看到
+    //   url     = m3u 地址：网络源用 http://.../all.m3u；央视频网页源用 webview://https://yangshipin.cn/...，必填
+    //   enabled = true 启用 / false 暂时停用
+    // 加多个源时，每行末尾加英文逗号 , 最后一行不加。照抄示例（两个源）：
+    // "sources": [
+    //   {"id":"src1","name":"我的IPTV","url":"http://example.com/all.m3u","enabled":true},
+    //   {"id":"src2","name":"央视频","url":"webview://https://yangshipin.cn/tv/home?pid=600001859","enabled":false}
+    // ],
+    // 不需要自定义就保持下面的 [] 空数组。
+    "sources": [],
+
+    // 精简显示：true 只显示央视和卫视
+    "simplify": false,
+
+    // 直播源缓存时间（毫秒），86400000 = 24小时
+    "cacheTimeMs": 86400000,
+
+    // 上下键换台反转
+    "channelChangeFlip": false,
+
+    // 是否启用数字选台
+    "channelNoSelect": true
+  },
+
+  "player": {
+    // 加载超时（毫秒），30000 = 30秒
+    "loadTimeoutMs": 30000,
+
+    // 回看左右键快进/快退步长（毫秒），3000 = 3秒
+    "seekStepMs": 3000
+  },
+
+  "ui": {
+    // 显示节目进度条
+    "showEpgProgress": true,
+
+    // 使用经典选台界面
+    "useClassicPanel": true,
+
+    // 界面密度缩放，1.0 为原始
+    "densityScale": 1.0,
+
+    // 界面字体缩放，1.0 为原始
+    "fontScale": 1.0,
+
+    // 时间显示模式：0=隐藏 1=常显 2=整点 3=半点
+    "timeShowMode": 0,
+
+    // 画中画模式
+    "pipMode": false
+  },
+
+  "app": {
+    // 开机自启
+    "bootLaunch": false,
+
+    // 设备显示类型：leanback=电视/盒子 mobile=手机 pad=平板
+    "deviceDisplayType": "leanback"
+  }
+}

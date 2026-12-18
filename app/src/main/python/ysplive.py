@@ -946,6 +946,14 @@ class Resolver :
         self .playlist_locks :dict [str ,threading .Lock ]={}
         self .refresh_queue =RefreshQueue ()
         self .http_queue =HttpQueue ()
+        # 内置凭证遍历选主：记录每个槽被实测失效的时间，TTL 内不再重复尝试，
+        # 避免 400 风暴时把 4 套凭证挨个打一遍。槽 0 是当前主凭证。
+        self ._cred_bad_until :dict [int ,float ]={}
+        # 播放中高码率失败后的升档退避：频道 -> (禁止升档截止时刻, 连续失败次数)。
+        # 失败一次后逐步拉长再次尝试升档的间隔，避免"升档->失败->降档->
+        # 凭证切换清冷却->立刻又升档"的反复横跳（表现为快进一下+卡住一会）。
+        # 这份记录独立于 channel_failures，凭证切换清失败记录时不会被抹掉。
+        self ._upgrade_backoff :dict [str ,tuple ]={}
         self .state .cache =load_cache (args .meta_json )
     def start_heartbeat (self ):
         def loop ():
@@ -1105,46 +1113,83 @@ class Resolver :
                 self .state .zap_pending_channels .discard (channel )
                 if self .state .zap_pending ==channel :
                     self .state .zap_pending =''
+    def _try_activate_credential (self ,slot :int )->bool :
+        """用指定槽位的内置凭证尝试建立设备会话（真实 app/start + 心跳）。
+        成功即把该凭证提升为主凭证（复制到 slot0 路径），重建并发池；失败返 False。
+        只做验证，不覆盖被验证槽位自身文件（save_to_disk=False）。"""
+        slot_path =self .slot_device_json_path (slot )
+        if not os .path .exists (slot_path ):
+            return False 
+        try :
+            sess =self .bootstrap_session (
+                self .state .session_generation +1000 +slot ,
+                save_to_disk =False ,fast =True ,device_json =slot_path )
+        except Exception as e :
+            log ('[设备] 凭证槽 %d 验证失败: %s'%(slot ,str (e )[:100] ),min_interval =20.0 )
+            return False 
+        if sess is None or not getattr (sess ,'session_key',''):
+            return False 
+        # 成功：把该凭证内容复制为主凭证，重建 session 与缓存
+        main_path =self .slot_device_json_path (0 )
+        try :
+            if slot !=0 :
+                shutil .copyfile (slot_path ,main_path )
+        except OSError :
+            pass 
+        with self .state_lock :
+            self .state .sessions .pop (0 ,None )
+            self .state .session_generation +=1 
+            sess .generation =self .state .session_generation 
+            self .state .sessions [0 ]=sess 
+            self .state .cache .clear ()
+            self .state .playlist_cache .clear ()
+            self .state .channel_failures .clear ()
+            self .state .channel_last_access .clear ()
+            # 清场只针对刚验证成功的槽：其它实测 400 的槽保留各自 TTL。
+            # 原来这里全清，导致下一轮凭证切换又去验证必然失败的槽，白等
+            # 约 3 秒；叠加分片代理耗时后正好顶穿播放器的停更重载窗口，
+            # 表现为直播中卡住、左下角弹频道信息后自动重新载入。
+            self ._cred_bad_until .pop (slot ,None )
+        gu =getattr (sess ,'cloud_guid','')or ''
+        log (f'[设备] 凭证槽 {slot } 可用，已提升为主凭证 (guid 尾 {gu [-6:]}，高码率池重建)')
+        return True 
+
     def rotate_device_on_400 (self ,reason :str )->bool :
+        """主凭证被判 400 时，遍历内置的全部凭证槽（0~3），用真实 app/start
+        逐套验证，第一个可用者提升为主凭证。这样任一内置凭证失效都能自动
+        切换到还有效的那套，无需等上游重新签发 guid（历史上云注册长期签不到）。
+        """
         now =now_f64 ()
         with self .state_lock :
-            if now -self .state .last_device_wipe_at <300.0 :
+            if now -self .state .last_device_wipe_at <60.0 :
                 return False 
             day =time .strftime ('%Y-%m-%d',time .localtime (now ))
             if self .state .device_wipe_day !=day :
                 self .state .device_wipe_day =day 
                 self .state .device_wipe_count =0 
-            if self .state .device_wipe_count >=5 :
-                log ('[设备] 24小时内已自动换新身份 5 次，停止自动更换，请手动检查网络或设备',min_interval =60.0 )
+            if self .state .device_wipe_count >=12 :
+                log ('[设备] 24小时内已自动切换凭证 12 次，停止自动更换，请检查网络或设备',min_interval =60.0 )
                 return False 
-        # 换新前先探测云注册是否还能签发 guid：上游会间歇性停止为新设备
-        # 签发 guid（register 恒返回 result=2）。该状况下销毁旧身份等于设备
-        # 协议永久瘫痪——旧身份已被判 400 无法回滚，新身份又注册不上。
-        # 只有确认注册可用才执行换新；否则保留现有凭证（可能是内置释放的
-        # 有效凭证），等待凭证版本升级或上游恢复注册后自动恢复。
-        try :
-            probe_state =default_device_state ()
-            probe_identity =build_identity (probe_state .profile ,'dangbei' ,'1.4.1')
-            probe_guid =self .cloud_registration_flow (probe_identity ,probe_identity .x_uid )
-        except Exception :
-            probe_guid =''
-        if not probe_guid :
-            log ('[设备] 云注册当前无法签发 guid，跳过身份更换并保留现有设备凭证 (原因: %s)'%(reason [:80] ),min_interval =60.0 )
-            return False 
-        with self .state_lock :
             self .state .last_device_wipe_at =now 
             self .state .device_wipe_day =day 
             self .state .device_wipe_count +=1 
             wipe_no =self .state .device_wipe_count 
-            target =self .slot_device_json_path (0 )
-            self .state .sessions .pop (0 ,None )
-            self .state .cache .clear ()
-            self .state .playlist_cache .clear ()
-            self .state .channel_failures .clear ()
-            self .state .channel_last_access .clear ()
-        create_and_save_new_device (target )
-        log (f'[设备] 检测到 400 ({reason })，旧身份已废弃，换新设备身份 (5分钟内仅一次，今日第 {wipe_no } 次)')
-        return True 
+        # 当前主凭证（slot0）刚报 400，先标记它在 TTL 内不再尝试。
+        self ._cred_bad_until [0 ]=now +1800.0 
+        # 依次尝试各槽：先跳过 TTL 内已确认失效的；全部失效时清空 TTL 再轮一遍，
+        # 这样上游恢复后还能重新用回旧凭证，而不是永久卡死。
+        for attempt in range (2 ):
+            for slot in (1 ,2 ,3 ,0 ):
+                if now <self ._cred_bad_until .get (slot ,0.0 ):
+                    continue 
+                if self ._try_activate_credential (slot ):
+                    log (f'[设备] 检测到 400 ({reason })，已自动切换到可用凭证 (今日第 {wipe_no } 次)')
+                    return True 
+                self ._cred_bad_until [slot ]=now_f64 ()+1800.0 
+            if attempt ==0 :
+                self ._cred_bad_until .clear ()
+        log ('[设备] 全部内置凭证均验证失败，暂保留现状并走 1080p 回退 (原因: %s)'%(reason [:80] ),min_interval =60.0 )
+        return False 
     def get_slot_for_channel (self ,channel :str )->int :
         return 0 
     def ensure_slot_session (self ,slot :int )->AppSession :
@@ -1212,6 +1257,28 @@ class Resolver :
             else :
                 cooldown =120.0 
             return (now_f64 ()-failed_at )<cooldown 
+    def is_upgrade_blocked (self ,channel :str )->bool :
+        """高码率刚在播放中失败过，退避期内不得再升档。凭证切换不影响本记录。"""
+        with self .state_lock :
+            rec =self ._upgrade_backoff .get (channel )
+        if rec is None :
+            return False 
+        return now_f64 ()<rec [0]
+    def note_upgrade_failure (self ,channel :str )->None :
+        """高码率升档后播放失败：记录退避，连续失败越多、再次升档间隔越长。"""
+        with self .state_lock :
+            prev =self ._upgrade_backoff .get (channel )
+            cnt =min ((prev [1 ]+1 )if prev else 1 ,6 )
+            # 15min -> 30 -> 60 -> 120 -> 120 -> 120min。
+            # 起步就给足：本机高码率地址约 60s 就过期，短退避只会反复
+            # 升档->失败->降档，每次横跳都让播放器快进+卡住。
+            hold =min (900.0 *(2 **(cnt -1 )),7200.0 )
+            self ._upgrade_backoff [channel ]=(now_f64 ()+hold ,cnt )
+        log (f'[{channel }] 高码率升档失败，{int (hold )}s 内不再自动升档 (连续第 {cnt } 次)',min_interval =5.0 )
+    def clear_upgrade_backoff (self ,channel :str )->None :
+        """用户主动切台后清除退避，让新频道重新获得高码率机会。"""
+        with self .state_lock :
+            self ._upgrade_backoff .pop (channel ,None )
     def get_channel_failure_info (self ,channel :str ):
         with self .state_lock :
             return self .state .channel_failures .get (channel )
@@ -1830,6 +1897,9 @@ class Resolver :
         with self .state_lock :
             self .state .channel_last_access [channel ]=now_f64 ()
         if self .zap_debounced (channel ):
+            # 用户真正切到这个频道：清掉上次留下的升档退避，给新频道一次
+            # 高码率机会（退避期内只有主动切台才会重置，避免自动横跳）。
+            self .clear_upgrade_backoff (channel )
             log (f'[{channel }] 换台防抖: 先出 1080p, 停留后自动升码率',min_interval =10.0 )
             return None 
         host =host_header .strip ()if host_header else f'localhost:{server_port }'
@@ -2834,12 +2904,16 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family ='' ,playba
         order =['java']
     else :
         order =['java','py']
+    # IPv6 在「有地址但无实际出口」的盒子上每次都要干等到超时才回 IPv4，
+    # 给 IPv6 更短超时快速失败；IPv4 是可靠出口，给足时间避免偶发慢连误判。
+    _sign_timeout =1.5 if fam =='6'else 4.0 
+    _fam_t0 =time .time ()
     for m in order :
         if m =='java':
             if _java_http ()is None :
                 continue 
             try :
-                body ,final_url =_java_fetch_text (url ,hdrs ,2.5 ,fam )
+                body ,final_url =_java_fetch_text (url ,hdrs ,_sign_timeout ,fam )
             except Exception :
                 body =None 
             if body :
@@ -2848,7 +2922,7 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family ='' ,playba
         else :
             try :
                 req =urllib .request .Request (url ,headers =hdrs )
-                with urllib .request .urlopen (req ,timeout =3 )as r :
+                with urllib .request .urlopen (req ,timeout =_sign_timeout )as r :
                     body =r .read ().decode ()
                     final_url =r .geturl ()
                 # urllib 不暴露实际选用的族，拉取端交回自动选择以免错配
@@ -2856,6 +2930,15 @@ def bk_playurls (channel_id ,live_pid ,defn ='fhd',via =None ,family ='' ,playba
                 break 
             except Exception :
                 body =None 
+    _fam_elapsed =time .time ()-_fam_t0 
+    # 有些盒子有全局 IPv6 地址、内核也选得出默认路由，但运营商侧 IPv6 实际
+    # 不通：IPv6 取址要么两栈都失败，要么先干等一次连接超时（实测 4s）才由
+    # IPv4 兜底成功。两种情况 IPv6 都是「又慢又白等」，按实测失败/超时临时
+    # 拉黑 IPv6 5 分钟，期间 _bk_family_order 直接只走 IPv4，省掉这段白等。
+    # 只拉黑 IPv6：IPv4 是唯一可靠出口，绝不能被拉黑；阈值 2.5s 只识别慢
+    # 的 IPv6，IPv4 正常取址 <1s 不会误伤。
+    if fam =='6'and (body is None or _fam_elapsed >2.5 ):
+        _BK_FAMILY_DOWN ['6']=time .time ()+_BK_FAMILY_DOWN_TTL 
     if body is None :
         raise YsptpError ('取址失败：两条栈均未返回内容')
     if final_url and final_url !=url :
@@ -4346,22 +4429,78 @@ def wrap_bk_playlist_ts_urls (playlist :str ,base_url :str )->str :
         else :
             out .append (line )
     return '\n'.join (out )+'\n'
+# 地址族临时拉黑：取址两栈都失败（网络层不通，非上游 403）时记录该族的下次
+# 可用时刻。部分盒子有全局 IPv6 地址、内核也选得出默认路由，但运营商侧 IPv6
+# 实际不通，IPv6 取址每条流干等连接超时（实测 3.8s），吃掉前台等待窗口导致
+# 央视超时。按「实际失败」驱动退避比静态判断地址/路由更可靠，5 分钟后自动
+# 重试该族，网络恢复后能回到 IPv6 优先。
+_BK_FAMILY_DOWN ={}
+_BK_FAMILY_DOWN_TTL =300.0 
+def probe_ipv6_egress ():
+    """启动时后台探测 IPv6 出口是否真的可用（有地址≠能连通）。
+    部分盒子有全局 IPv6 地址、内核也选得出默认路由，但运营商侧不通，
+    TCP 连接必超时。用一次短超时的真实连接判定，不通就预拉黑 IPv6，
+    让首个频道请求直接走 IPv4，避免冷启动第一条流白等 9s 撞加载超时。
+    不影响主流程：探测在后台线程做，失败只拉黑、不抛异常。
+    """
+    try :
+        # 先确认有全局 IPv6 地址，没有就无需探测
+        has_v6 =False 
+        with open ('/proc/net/if_inet6')as f :
+            for line in f :
+                p =line .split ()
+                if len (p )>=6 and p [3 ]=='00'and p [5 ]!='lo':
+                    has_v6 =True 
+                    break
+        if not has_v6 :
+            return False 
+        infos =socket .getaddrinfo ('bkliveinfo.ysp.cctv.cn',443 ,socket .AF_INET6 ,socket .SOCK_STREAM )
+        for _fam ,_typ ,_proto ,_canon ,sa in infos :
+            s =socket .socket (socket .AF_INET6 ,socket .SOCK_STREAM )
+            s .settimeout (1.5 )
+            try :
+                s .connect (sa )
+                return True 
+            except OSError :
+                pass 
+            finally :
+                s .close ()
+    except Exception :
+        pass 
+    # 启动探测判定为「出口不可达」是设备网络层的稳定属性（典型：有全局 IPv6
+    # 地址但没有默认路由，运营商侧根本不通），不像取址偶发失败那样会自行恢复。
+    # 因此拉黑到本进程结束（用一个很远的哨兵时间），避免 300s TTL 到期后
+    # 又每 5 分钟复活一次、每条流白等 4~5s —— 这正是「卫视偶尔很慢/超时」的根因。
+    _BK_FAMILY_DOWN ['6']=time .time ()+86400.0 *365.0 
+    log ('[网络] 启动探测：IPv6 出口不可达，本次运行取址只走 IPv4')
+    return False 
+
 def _bk_family_order ():
     """取址/拉取用哪个出口地址族，IPv6 优先。
     设备自己拿到的 IPv6 是固定地址；IPv4 往往是共享地址池，一旦被上游标记，
     同一 CDN 节点会出现「IPv4 403 / IPv6 200」（实测：同一时刻、同一节点、
     同一 TLS 栈，强制 IPv4 两条地址全 403，强制 IPv6 全 200）。
-    没有全局 IPv6 地址时直接走 IPv4，省掉一次必然失败的取址。
+    没有全局 IPv6 地址、或该族刚被实测不通（_BK_FAMILY_DOWN）时只走 IPv4，
+    省掉一次注定超时的取址。
     """
+    has_v6 =False 
     try :
         with open ('/proc/net/if_inet6')as f :
             for line in f :
                 parts =line .split ()
                 # 格式：地址 接口序号 前缀长度 作用域 标志 接口名；作用域 00 = 全局
                 if len (parts )>=6 and parts [3 ]=='00'and parts [5 ]!='lo':
-                    return ('6','4')
+                    has_v6 =True 
+                    break
     except Exception :
         pass
+    now =time .time ()
+    # 清掉过期的拉黑记录，网络恢复后自动重新启用该族
+    for _f in list (_BK_FAMILY_DOWN ):
+        if now >=_BK_FAMILY_DOWN [_f ]:
+            _BK_FAMILY_DOWN .pop (_f ,None )
+    if has_v6 and '6'not in _BK_FAMILY_DOWN :
+        return ('6','4')
     return ('4',)
 # 频道级 403 退避：播放列表被上游拒绝后，按次数逐级拉长重试间隔。
 # 播放器每秒轮询会把「取址→403」放大成请求风暴（日志里能到 2~4 请求/秒），
@@ -5549,7 +5688,7 @@ class Handler (BaseHTTPRequestHandler ):
                                 _save_h =headers 
                                 headers =_comp_hdrs 
                                 try :
-                                    _rc ,_rr =_open_ts (real_url if _comp_scheme !='http'else alt_url ,min (3.0 ,_left ),_comp_fam if _comp_fam not in (None ,'None')else None )
+                                    _rc ,_rr =_open_ts (real_url if _comp_scheme !='http'else alt_url ,min (4.0 ,_left ),_comp_fam if _comp_fam not in (None ,'None')else None )
                                 finally :
                                     headers =_save_h 
                                 if _rr is None or _rr .status !=206 :
@@ -5687,7 +5826,11 @@ class Handler (BaseHTTPRequestHandler ):
                 except Exception as e :
                     log (f'[{canonical }] BK 时移获取失败: {e }，回退直播',min_interval =10.0 )
             if canonical in active_backend_channels and resolver_ready ()and (resolver is not None ):
-                if not resolver .is_channel_in_cooldown (canonical ):
+                # 高码率刚在播放中失败过就别再升档：反复 device<->bk 切换会往
+                # 播放列表插入不连续点、重置序号，播放器表现为快进一下再卡住。
+                if resolver .is_upgrade_blocked (canonical ):
+                    log (f'[{canonical }] 高码率升档退避中，保持 1080p',min_interval =30.0 )
+                elif not resolver .is_channel_in_cooldown (canonical ):
                     try :
                         host =self .headers .get ('Host',f'localhost:{server_port }')
                         pl =resolver .fetch_channel_playlist (canonical ,host ,proto )
@@ -5710,6 +5853,7 @@ class Handler (BaseHTTPRequestHandler ):
                         else :
                             cd_sec =120 
                         clean_err =str (e ).strip ()
+                        resolver .note_upgrade_failure (canonical )
                         log (f'[{canonical }] 高码率播放暂时受限 ({clean_err })，平滑回退 1080p (冷却 {cd_sec }s)',min_interval =5.0 )
             with ch .lock :
                 cached_pl =ch .last_built_playlist 
@@ -6155,6 +6299,9 @@ def start_server (port =8767 ,bind ='127.0.0.1',no_4k =False ,no_engine =True ,e
     except Exception :
         pass 
     log (f'订阅: http://127.0.0.1:{port }/all.m3u  (诊断: /diag)')
+    # 后台探测 IPv6 出口真实性：不通则预拉黑，让首个频道请求直接走 IPv4，
+    # 避免冷启动第一条流白等连接超时撞加载超时（详见 probe_ipv6_egress）。
+    threading .Thread (target =probe_ipv6_egress ,daemon =True ,name ='ipv6-probe').start ()
     threading .Thread (target =_ysp_srv .serve_forever ,daemon =True ,name ='ysp-http').start ()
     # 启动后台预热：v1.0.10 验证过、v2.0.0 换内核丢失的机制。
     # 首次切台不用再同步冷拉 15s，改善“没看过的台慢/弹错、看过的台快”的体验差异。

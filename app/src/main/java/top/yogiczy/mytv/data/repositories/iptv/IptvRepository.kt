@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.data.repositories.iptv
 
+import top.yogiczy.mytv.AppGlobal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -183,6 +184,18 @@ class IptvRepository(private val cacheKey: String = "") :
             log.e("获取直播源失败", ex)
             throw Exception(ex)
         }
+    }
+
+    /**
+     * 读取 APP 内置到 assets 的 m3u（默认源 default_all.m3u / 备用源 fallback_yangshipin.m3u）。
+     * 内置源固定不变、随包发布，不经过网络也不读写缓存，因此不存在冷启动竞态或“加载失败”。
+     * sourceUrl 仅用于让解析器判定格式，传文件名即可。
+     */
+    suspend fun getBuiltinGroupList(assetName: String, simplify: Boolean = false): IptvGroupList {
+        val data = withContext(Dispatchers.IO) {
+            AppGlobal.appContext.assets.open(assetName).bufferedReader().use { it.readText() }
+        }
+        return parseSource(assetName, data, simplify)
     }
 
     /** 清除全部直播源缓存（包括所有多源缓存文件） */

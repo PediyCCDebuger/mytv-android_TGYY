@@ -14,7 +14,9 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import top.yogiczy.mytv.AppGlobal
+import top.yogiczy.mytv.InitialConfigImporter
 import top.yogiczy.mytv.R
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -71,6 +73,14 @@ object HttpServer : Loggable() {
 
                 server.post("/api/upload/apk") { request, response ->
                     handleUploadApk(request, response, context)
+                }
+
+                server.get("/api/config/export") { request, response ->
+                    handleExportConfig(request, response)
+                }
+
+                server.post("/api/config/restore") { request, response ->
+                    handleRestoreConfig(request, response)
                 }
 
                 HttpServer.showToast = showToast
@@ -193,6 +203,165 @@ object HttpServer : Loggable() {
             SettingsChangeBus.notifyChanged()
         }
         wrapResponse(response).send("success")
+    }
+
+    /**
+     * 配置备份下载端点：服务端生成带中文注释的备份文件（格式与注释均对齐 assets/InitialConfig.json），
+     * 以附件形式返回并用 Content-Disposition 指定文件名。
+     *
+     * 备份结构为 epg/iptv/player/ui/app 五分组，逐项带注释，打开文件即可看懂每个选项。
+     * 按用户要求【不导出内置主节目单 xmlUrl、内置互补节目单 builtinExtraUrls、内置默认源 __default__】，
+     * 恢复时这些项保持目标设备原值。
+     */
+    private fun handleExportConfig(
+        request: AsyncHttpServerRequest,
+        response: AsyncHttpServerResponse,
+    ) {
+        // async-http 的 query.get() 返回 List<String>，取首个元素（其 toString 会带方括号，不能用）
+        val rawName = try {
+            request.query?.get("name")?.firstOrNull() ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+        var name = rawName.trim().ifBlank { "mytv-config.json" }
+        // 文件名安全清洗：去掉路径分隔与引号，防止 Content-Disposition 注入；确保 .json 后缀
+        name = name.replace(Regex("[\\\\/\"\\r\\n;]"), "_")
+        if (!name.lowercase().endsWith(".json")) name += ".json"
+
+        fun mediaSources(list: List<MediaSource>): String {
+            if (list.isEmpty()) return "[]"
+            return buildString {
+                append("[\n")
+                list.forEachIndexed { i, s ->
+                    append("      {\"id\":").append(Json.encodeToString(s.id))
+                    append(",\"name\":").append(Json.encodeToString(s.name))
+                    append(",\"url\":").append(Json.encodeToString(s.url))
+                    append(",\"enabled\":").append(s.enabled).append("}")
+                    if (i != list.lastIndex) append(",")
+                    append("\n")
+                }
+                append("    ]")
+            }
+        }
+
+        val deviceType = when (SP.appDeviceDisplayType) {
+            SP.AppDeviceDisplayType.MOBILE -> "mobile"
+            SP.AppDeviceDisplayType.PAD -> "pad"
+            else -> "leanback"
+        }
+        val body = buildString {
+            appendLine("{")
+            appendLine("  // ============================================================")
+            appendLine("  // 我的电视 —— 配置备份文件")
+            appendLine("  // ------------------------------------------------------------")
+            appendLine("  // 由 APP「备份配置」导出，格式与内置初始配置一致，可直接用于「恢复配置」。")
+            appendLine("  // 支持 // 行注释，注释可随意删改，不影响解析。")
+            appendLine("  // 类型：true/false 为布尔，数字不加引号，网址/文本加双引号。")
+            appendLine("  // 按备份规则：内置主节目单、内置互补节目单、内置默认直播源均不在本文件内，")
+            appendLine("  // 恢复时这三项保持目标设备现状。")
+            appendLine("  // ============================================================")
+            appendLine()
+            appendLine("  \"epg\": {")
+            appendLine("    // 是否启用节目单")
+            appendLine("    \"enabled\": ${SP.epgEnable},")
+            appendLine()
+            appendLine("    // 自定义节目单源（内置互补源不在本文件内，会随目标设备现状保留）。")
+            appendLine("    // 每个源四字段：id=唯一标识 name=显示名称 url=节目单地址(.xml/.xml.gz) enabled=启用")
+            appendLine("    // 多个源用逗号分隔，最后一行不加逗号；不需要自定义就保持 []。")
+            appendLine("    \"sources\": ${mediaSources(SP.epgSourceList)},")
+            appendLine()
+            appendLine("    // 刷新时间阈值（小时）：不到该点数不刷新")
+            appendLine("    \"refreshTimeThreshold\": ${SP.epgRefreshTimeThreshold}")
+            appendLine("  },")
+            appendLine()
+            appendLine("  \"iptv\": {")
+            appendLine("    // 自定义直播源列表。内置默认源固定排第一、无需在此填写。")
+            appendLine("    // 每个源四字段：id=唯一标识 name=显示名称 url=m3u 或 webview:// 地址 enabled=启用")
+            appendLine("    \"sources\": ${mediaSources(SP.iptvSourceList.filter { it.id != SP.DEFAULT_IPTV_SOURCE_ID })},")
+            appendLine()
+            appendLine("    // 精简显示：true 只显示央视和卫视")
+            appendLine("    \"simplify\": ${SP.iptvSourceSimplify},")
+            appendLine()
+            appendLine("    // 直播源缓存时间（毫秒），86400000 = 24小时")
+            appendLine("    \"cacheTimeMs\": ${SP.iptvSourceCacheTime},")
+            appendLine()
+            appendLine("    // 上下键换台反转")
+            appendLine("    \"channelChangeFlip\": ${SP.iptvChannelChangeFlip},")
+            appendLine()
+            appendLine("    // 是否启用数字选台")
+            appendLine("    \"channelNoSelect\": ${SP.iptvChannelNoSelectEnable}")
+            appendLine("  },")
+            appendLine()
+            appendLine("  \"player\": {")
+            appendLine("    // 自定义 UA（播放器请求头），一般保持默认即可")
+            appendLine("    \"userAgent\": ${Json.encodeToString(SP.videoPlayerUserAgent)},")
+            appendLine()
+            appendLine("    // 加载超时（毫秒），30000 = 30秒")
+            appendLine("    \"loadTimeoutMs\": ${SP.videoPlayerLoadTimeout},")
+            appendLine()
+            appendLine("    // 回看左右键快进/快退步长（毫秒），3000 = 3秒")
+            appendLine("    \"seekStepMs\": ${SP.videoPlayerSeekStepMs}")
+            appendLine("  },")
+            appendLine()
+            appendLine("  \"ui\": {")
+            appendLine("    // 显示节目进度条")
+            appendLine("    \"showEpgProgress\": ${SP.uiShowEpgProgrammeProgress},")
+            appendLine()
+            appendLine("    // 使用经典选台界面")
+            appendLine("    \"useClassicPanel\": ${SP.uiUseClassicPanelScreen},")
+            appendLine()
+            appendLine("    // 界面密度缩放，1.0 为原始")
+            appendLine("    \"densityScale\": ${SP.uiDensityScaleRatio},")
+            appendLine()
+            appendLine("    // 界面字体缩放，1.0 为原始")
+            appendLine("    \"fontScale\": ${SP.uiFontScaleRatio},")
+            appendLine()
+            appendLine("    // 时间显示模式：0=隐藏 1=常显 2=整点 3=半点")
+            appendLine("    \"timeShowMode\": ${SP.uiTimeShowMode.value},")
+            appendLine()
+            appendLine("    // 画中画模式")
+            appendLine("    \"pipMode\": ${SP.uiPipMode}")
+            appendLine("  },")
+            appendLine()
+            appendLine("  \"app\": {")
+            appendLine("    // 开机自启")
+            appendLine("    \"bootLaunch\": ${SP.appBootLaunch},")
+            appendLine()
+            appendLine("    // 设备显示类型：leanback=电视/盒子 mobile=手机 pad=平板")
+            appendLine("    \"deviceDisplayType\": ${Json.encodeToString(deviceType)}")
+            appendLine("  }")
+            append("}")
+        }
+
+        wrapResponse(response).apply {
+            headers.set("Content-Disposition", "attachment; filename=\"$name\"")
+            setContentType("application/json; charset=utf-8")
+            send(body)
+        }
+    }
+
+    /**
+     * 配置恢复端点：接收与 InitialConfig.json 同格式的 JSON（备份文件即此格式），
+     * 复用 InitialConfigImporter.applyAll 逐字段写入 SP —— 备份里没有的字段
+     * （内置主节目单 xmlUrl、内置互补节目单 builtinExtraUrls）保持目标设备原值。
+     */
+    private fun handleRestoreConfig(
+        request: AsyncHttpServerRequest,
+        response: AsyncHttpServerResponse,
+    ) {
+        try {
+            val body = request.getBody<JSONObjectBody>().get()
+            val root = Json.parseToJsonElement(body.toString()) as? JsonObject
+                ?: throw IllegalArgumentException("根节点不是对象")
+            InitialConfigImporter.applyAll(root)
+            IptvRepository().clearCache()
+            EpgRepository().clearCache()
+            SettingsChangeBus.notifyChanged()
+            wrapResponse(response).send("success")
+        } catch (e: Exception) {
+            log.e("恢复配置失败", e)
+            wrapResponse(response).send("error: ${e.message ?: "格式错误"}")
+        }
     }
 
     private fun handleUploadApk(

@@ -54,8 +54,10 @@ class LeanbackMedia3VideoPlayer(
         playWhenReady = true
     }
 
-    // 已经出画面后的停更按 12s 自动重载（切台同款动作），不必等满 30s 的加载超时。
-    override val stallTimeoutMs: Long get() = minOf(SP.videoPlayerLoadTimeout, 12_000L)
+    // 已经出画面后的停更自动重载，不必等满 30s 的加载超时。
+    // 窗口要容纳上游抖动：内置网关偶发凭证切换（数秒）与分片续传（数秒）
+    // 会叠加，原来的 12s 正好被顶穿，导致正常直播频繁误判卡住、整源重载。
+    override val stallTimeoutMs: Long get() = minOf(SP.videoPlayerLoadTimeout, 22_000L)
 
     private val contentTypeAttempts = mutableMapOf<Int, Boolean>()
     private var updatePositionJob: Job? = null

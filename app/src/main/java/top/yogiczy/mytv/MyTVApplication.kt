@@ -15,7 +15,11 @@ class MyTVApplication : Application() {
 
         UnsafeTrustManager.enableUnsafeTrustManager()
         AppGlobal.cacheDir = applicationContext.cacheDir
+        AppGlobal.appContext = applicationContext
         SP.init(applicationContext)
+        // 全新安装首次启动时，用 assets/InitialConfig.json 初始化配置（EPG/直播源/偏好）。
+        // 只在首次运行执行一次，之后一律使用 APP 自己的 SharedPreferences，不覆盖用户设置。
+        InitialConfigImporter.importIfNeeded(applicationContext)
         startYspLiveService()
     }
 

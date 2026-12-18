@@ -138,6 +138,7 @@ fun LeanbackSettingsCategoryListItem(
         description = "扫码前往设置页面",
         showDialogProvider = { showServerUrlDialog },
         onDismissRequest = { showServerUrlDialog = false },
+        openInBrowser = true,
     )
 }
 

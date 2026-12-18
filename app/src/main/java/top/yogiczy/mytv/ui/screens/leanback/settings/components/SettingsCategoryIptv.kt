@@ -288,6 +288,7 @@ private fun LeanbackSettingsIptvSourceHistoryDialog(
                             description = "扫码前往设置页面",
                             showDialogProvider = { showDialog },
                             onDismissRequest = { showDialog = false },
+                            openInBrowser = true,
                         )
                     }
                 }

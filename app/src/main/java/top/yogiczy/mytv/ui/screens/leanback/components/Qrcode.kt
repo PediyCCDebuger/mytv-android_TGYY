@@ -1,5 +1,9 @@
 package top.yogiczy.mytv.ui.screens.leanback.components
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,9 +14,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import io.github.alexzhirkevich.qrose.options.QrBallShape
@@ -53,6 +59,11 @@ fun LeanbackQrcode(
     }
 }
 
+/**
+ * 扫码弹窗。openInBrowser=true 时额外提供“本机打开设置网页”按钮：
+ * 应用装在手机上时无法给自己扫码，但设置服务就跑在本机 127.0.0.1:10481，
+ * 用系统浏览器直接打开即可进入同一配置页（含备份/恢复）。
+ */
 @Composable
 fun LeanbackQrcodeDialog(
     modifier: Modifier = Modifier,
@@ -60,13 +71,23 @@ fun LeanbackQrcodeDialog(
     description: String? = null,
     showDialogProvider: () -> Boolean = { false },
     onDismissRequest: () -> Unit = {},
+    openInBrowser: Boolean = false,
 ) {
+    val context = LocalContext.current
     if (showDialogProvider()) {
         AlertDialog(
             modifier = modifier,
             properties = DialogProperties(usePlatformDefaultWidth = false),
             onDismissRequest = onDismissRequest,
-            confirmButton = { description?.let { Text(text = description) } },
+            confirmButton = {
+                if (openInBrowser) {
+                    TextButton(onClick = { openLocalSettingsInBrowser(context) }) {
+                        Text(text = "本机打开设置网页")
+                    }
+                } else {
+                    description?.let { Text(text = it) }
+                }
+            },
             text = {
                 LeanbackQrcode(
                     text = text,
@@ -76,5 +97,14 @@ fun LeanbackQrcodeDialog(
                 )
             },
         )
+    }
+}
+
+private fun openLocalSettingsInBrowser(context: Context) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:10481"))
+    try {
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, "未找到可用浏览器", Toast.LENGTH_SHORT).show()
     }
 }

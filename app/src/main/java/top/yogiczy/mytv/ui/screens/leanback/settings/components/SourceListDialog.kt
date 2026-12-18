@@ -107,6 +107,7 @@ fun SourceListDialog(
                         description = "扫码前往设置页面",
                         showDialogProvider = { showQr },
                         onDismissRequest = { showQr = false },
+                        openInBrowser = true,
                     )
                 }
             }

@@ -9,13 +9,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
+import top.yogiczy.mytv.data.repositories.iptv.IptvRepository
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoPlayerState
@@ -38,6 +41,18 @@ class LeanbackMainContentState(
 
     private var _currentIptvUrlIdx by mutableIntStateOf(0)
     val currentIptvUrlIdx get() = _currentIptvUrlIdx
+
+    /** ==================== 备用源（央视频 webview）兜底 ==================== */
+    /** 从 assets 加载的备用频道列表；仅内存中，不写入用户源列表、不持久化 */
+    private var fallbackGroupList: IptvGroupList = IptvGroupList()
+    /** 当前是否正在播放备用源 */
+    private var usingFallback by mutableStateOf(false)
+    /** 是否已进入“默认源连续失败”兜底态：此状态下左右键用于切换默认/备用源 */
+    private var _fallbackArmed by mutableStateOf(false)
+    val fallbackArmed get() = _fallbackArmed
+    /** 连续失败计数（首帧到达会清零） */
+    private var consecutiveFailures = 0
+    private var lastFailureAt = 0L
 
     private var _isPanelVisible by mutableStateOf(false)
     var isPanelVisible
@@ -93,25 +108,57 @@ class LeanbackMainContentState(
             iptvGroupList.firstOrNull()?.iptvList?.firstOrNull() ?: Iptv()
         })
 
+        // 异步加载 assets 内置的央视频 webview 备用源：不占网络主链路、不写缓存、
+        // 也不加入用户源列表。加载完成前兜底能力不可用，不影响正常播放。
+        coroutineScope.launch {
+            val fb = runCatching {
+                withContext(Dispatchers.IO) {
+                    IptvRepository().getBuiltinGroupList(Constants.FALLBACK_IPTV_ASSET)
+                }
+            }.getOrNull()
+            if (fb != null && fb.isNotEmpty()) fallbackGroupList = fb
+        }
+
         videoPlayerState.onReady {
             // 面板真正出画面后再统一布防隐藏（首帧到达是更稳定的计时起点）
             scheduleHideTempPanel()
 
             // 记忆可播放的域名
-            SP.iptvPlayableHostList += getUrlHost(_currentIptv.urlList[_currentIptvUrlIdx])
+            val url = _currentIptv.urlList.getOrNull(_currentIptvUrlIdx)
+            if (!url.isNullOrBlank() && !url.trim().startsWith("webview://", ignoreCase = true)) {
+                SP.iptvPlayableHostList += getUrlHost(url)
+            }
+            // 成功出画面：清零连续失败，兜底态自然解除（用户又能正常看了）
+            consecutiveFailures = 0
+            if (_fallbackArmed && usingFallback) _fallbackArmed = false
         }
 
         videoPlayerState.onError {
             // 回看播放中出错不换源：换源会静默切回直播（isCatchup 变 false），
             // 用户按一次返回键就会直接退出 APP；回看的错误由播放器 IO 重试自愈。
             if (videoPlayerState.isCatchup) return@onError
+            // 备用源(webview)的错误不计入默认源失败，也不触发换源
+            val curUrl = _currentIptv.urlList.getOrNull(_currentIptvUrlIdx) ?: ""
+            if (curUrl.trim().startsWith("webview://", ignoreCase = true)) return@onError
+
+            // 连续失败计数：2 秒内多次错误只算一次，避免同一次停更的连锁回调
+            val now = System.currentTimeMillis()
+            if (now - lastFailureAt > 2_000L) consecutiveFailures++
+            lastFailureAt = now
 
             if (_currentIptvUrlIdx < _currentIptv.urlList.size - 1) {
                 changeCurrentIptv(_currentIptv, _currentIptvUrlIdx + 1)
             }
 
             // 从记忆中删除不可播放的域名
-            SP.iptvPlayableHostList -= getUrlHost(_currentIptv.urlList[_currentIptvUrlIdx])
+            SP.iptvPlayableHostList -= getUrlHost(curUrl)
+
+            // 默认源连续失败达到阈值 → 进入兜底态，提示可切换备用源（只提示一次）
+            if (!usingFallback && fallbackGroupList.isNotEmpty() && consecutiveFailures >= FALLBACK_FAILURE_THRESHOLD && !_fallbackArmed) {
+                _fallbackArmed = true
+                LeanbackToastState.I.showToast("默认源播放异常，可按遥控器左右键切换到备用源（央视频）")
+                log.w("默认源连续失败 $consecutiveFailures 次，已进入备用源兜底态")
+            }
         }
 
         videoPlayerState.onCutoff {
@@ -120,7 +167,9 @@ class LeanbackMainContentState(
             // 表现为「加载完播放后又重新加载一次」。直接忽略。
             val currentUrl = _currentIptv.urlList.getOrNull(_currentIptvUrlIdx) ?: ""
             if (currentUrl.trim().startsWith("webview://", ignoreCase = true)) return@onCutoff
-            changeCurrentIptv(_currentIptv, _currentIptvUrlIdx)
+            // 自动恢复重载不是用户换台：静默进行，不再弹左下角临时频道信息，
+            // 否则会看起来像"自己又切了一次台"。
+            changeCurrentIptv(_currentIptv, _currentIptvUrlIdx, silent = true)
         }
     }
 
@@ -138,7 +187,7 @@ class LeanbackMainContentState(
         }
     }
 
-    fun changeCurrentIptv(iptv: Iptv, urlIdx: Int? = null) {
+    fun changeCurrentIptv(iptv: Iptv, urlIdx: Int? = null, silent: Boolean = false) {
         _isPanelVisible = false
 
         if (iptv == _currentIptv && urlIdx == null) return
@@ -147,10 +196,11 @@ class LeanbackMainContentState(
             SP.iptvPlayableHostList -= getUrlHost(_currentIptv.urlList[_currentIptvUrlIdx])
         }
 
-        _isTempPanelVisible = true
+        if (!silent) _isTempPanelVisible = true
 
         _currentIptv = iptv
-        SP.iptvLastIptvIdx = iptvGroupList.iptvIdx(_currentIptv)
+        // 备用源频道的下标不写入“上次观看频道”，避免污染默认源的下次启动选择
+        if (!usingFallback) SP.iptvLastIptvIdx = iptvGroupList.iptvIdx(_currentIptv)
 
         _currentIptvUrlIdx = if (urlIdx == null) {
             // 优先从记忆中选择可播放的域名
@@ -193,8 +243,46 @@ class LeanbackMainContentState(
 
     /** 配置重载后刷新分组列表引用（保持当前频道不变） */
     fun updateIptvGroupList(newGroupList: IptvGroupList) {
+        if (usingFallback) {
+            defaultGroupListRef = newGroupList
+            return
+        }
         iptvGroupList = newGroupList
     }
+
+    /**
+     * 兜底态下切换播放源：在“当前默认源频道列表”与“备用源频道列表”之间往返。
+     * 尽量保持当前频道名一致（按 channelName/name 匹配），匹配不到则回到第一个频道。
+     * 仅切换内存中的 iptvGroupList 引用，不改 SP、不写入用户源列表，重启即回到默认源。
+     */
+    fun toggleFallbackSource() {
+        val fb = fallbackGroupList
+        if (fb.isEmpty()) return
+        val currentName = _currentIptv.channelName.ifBlank { _currentIptv.name }
+        if (!usingFallback) {
+            // 记住默认源列表引用，切回时恢复
+            defaultGroupListRef = iptvGroupList
+            usingFallback = true
+            iptvGroupList = fb
+            val target = fb.iptvList.firstOrNull { it.channelName == currentName || it.name == currentName }
+                ?: fb.iptvList.firstOrNull()
+            if (target != null) changeCurrentIptv(target)
+            LeanbackToastState.I.showToast("已切换到备用源（央视频）")
+        } else {
+            usingFallback = false
+            iptvGroupList = defaultGroupListRef ?: iptvGroupList
+            val target = iptvGroupList.iptvList.firstOrNull { it.channelName == currentName || it.name == currentName }
+                ?: iptvGroupList.iptvList.firstOrNull()
+            if (target != null) changeCurrentIptv(target)
+            // 回到默认源后解除兜底态；若仍持续失败，onError 会重新布防一次
+            _fallbackArmed = false
+            consecutiveFailures = 0
+            LeanbackToastState.I.showToast("已切回默认源")
+        }
+    }
+
+    /** 默认源列表引用（进入备用源前的快照） */
+    private var defaultGroupListRef: IptvGroupList? = null
 
     /**
      * 切换直播源：替换当前频道列表并播放该源第一个频道。
@@ -202,6 +290,10 @@ class LeanbackMainContentState(
      */
     fun switchSource(newGroupList: IptvGroupList) {
         if (newGroupList.isEmpty()) return
+        usingFallback = false
+        defaultGroupListRef = null
+        _fallbackArmed = false
+        consecutiveFailures = 0
         iptvGroupList = newGroupList
         val first = newGroupList.iptvList.firstOrNull() ?: return
         changeCurrentIptv(first)
@@ -210,6 +302,11 @@ class LeanbackMainContentState(
     /** 配置重载后同步频道列表引用；若当前频道已不在新列表中则回到第一个 */
     fun updateGroupList(newGroupList: IptvGroupList) {
         if (newGroupList.isEmpty()) return
+        // 正在使用备用源时，后台源刷新不得把列表引用切回默认源
+        if (usingFallback) {
+            defaultGroupListRef = newGroupList
+            return
+        }
         iptvGroupList = newGroupList
         if (!newGroupList.iptvList.contains(_currentIptv)) {
             // keep playing current channel even if not in new list
@@ -305,6 +402,11 @@ class LeanbackMainContentState(
             LeanbackToastState.I.showToast("再按一次返回键退出回放")
         }
         return true
+    }
+
+    companion object {
+        /** 默认源连续失败多少次后进入备用源兜底态 */
+        private const val FALLBACK_FAILURE_THRESHOLD = 3
     }
 }
 

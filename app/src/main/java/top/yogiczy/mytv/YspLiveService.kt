@@ -123,6 +123,7 @@ class YspLiveService : Service() {
             "device-state-rs.json",
             "device-state-rs-slot1.json",
             "device-state-rs-slot2.json",
+            "device-state-rs-slot3.json",
         )
         val markerName = "credential-version.txt"
         val assetVersion = try {

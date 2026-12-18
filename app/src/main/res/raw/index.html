@@ -64,6 +64,24 @@
                         <van-cell title="名称与链接均可修改；启用状态、排序也会同步"></van-cell>
                     </van-cell-group>
 
+                    <van-cell-group inset title="配置备份与恢复">
+                        <van-cell title="备份配置">
+                            <template #label>
+                                <span>导出为 json 文件（格式同内置初始配置；不含内置主节目单和互补节目单，其余设置全保留）。可改下面的文件名；支持保存窗口的浏览器会让你选位置，否则下载到本机「下载」目录</span>
+                            </template>
+                            <template #extra>
+                                <van-button size="small" type="primary" @click="backupConfig">备份配置</van-button>
+                            </template>
+                        </van-cell>
+                        <van-field v-model="backupFileName" label="文件名" placeholder="mytv-config.json"></van-field>
+                        <van-cell title="恢复配置" :label="restoreFileName ? ('已选择：' + restoreFileName + '，点右侧按钮确认恢复') : '从本机选择备份的 json 文件（一般在「下载」目录）；备份里没有的内置节目单保持现状，恢复后立即生效'">
+                            <template #extra>
+                                <van-button size="small" type="primary" @click="chooseRestoreFile">恢复配置</van-button>
+                            </template>
+                        </van-cell>
+                    </van-cell-group>
+                    <input id="restore-file-input" type="file" accept="application/json,.json" style="display:none" @change="restoreFileChange">
+
                     <van-cell-group inset title="直播源">
                         <div v-for="(s, i) in iptvSources" :key="s.id" class="source-item">
                             <div class="source-item-head">
@@ -213,6 +231,47 @@
                 const settings = ref()
                 const iptvSources = ref([])
                 const epgSources = ref([])
+                const backupFileName = ref('')
+                const restoreFileName = ref('')
+
+                function defaultBackupName() {
+                    const d = new Date()
+                    const p = n => String(n).padStart(2, '0')
+                    return `mytv-config-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`
+                }
+
+                function readFileText(file) {
+                    if (typeof file.text === 'function') return file.text()
+                    return new Promise((resolve, reject) => {
+                        const reader = new FileReader()
+                        reader.onload = () => resolve(reader.result)
+                        reader.onerror = () => reject(reader.error)
+                        reader.readAsText(file)
+                    })
+                }
+
+                // 剥离 // 行注释（保留字符串内的 //）与尾逗号，与服务端 InitialConfigImporter 一致
+                function stripJsonComments(src) {
+                    let out = '', inString = false, escaped = false
+                    for (let i = 0; i < src.length; i++) {
+                        const c = src[i]
+                        if (inString) {
+                            out += c
+                            if (escaped) escaped = false
+                            else if (c === '\\') escaped = true
+                            else if (c === '"') inString = false
+                            continue
+                        }
+                        if (c === '"') { inString = true; out += c; continue }
+                        if (c === '/' && src[i + 1] === '/') {
+                            while (i < src.length && src[i] !== '\n') i++
+                            out += '\n'
+                            continue
+                        }
+                        out += c
+                    }
+                    return out.replace(/,\s*([}\]])/g, '$1')
+                }
 
                 function parseList(raw) {
                     try {
@@ -289,6 +348,88 @@
                 function saveIptv() { return saveSourceList('iptv') }
                 function saveEpg() { return saveSourceList('epg') }
 
+                // 配置备份：内容由服务端 /api/config/export 生成，格式与 assets/InitialConfig.json 一致
+                // （不含内置主节目单 xmlUrl 与内置互补节目单 builtinExtraUrls，其余设置全保留）。
+                // 优先用 showSaveFilePicker 弹系统保存窗口（可选目录与文件名，需安全上下文如 127.0.0.1）；
+                // 不支持时退化为普通链接下载到浏览器“下载”目录，并明确告知文件名与位置，绝不假报成功。
+                async function backupConfig() {
+                    let name = (backupFileName.value || '').trim() || defaultBackupName()
+                    if (!name.toLowerCase().endsWith('.json')) name += '.json'
+                    backupFileName.value = name
+                    const exportUrl = '/api/config/export?name=' + encodeURIComponent(name)
+
+                    if (typeof window.showSaveFilePicker === 'function') {
+                        try {
+                            // 先取服务端生成的备份内容，确保两条路径导出的 JSON 完全一致
+                            const text = await (await requestApi(exportUrl)).text()
+                            const handle = await window.showSaveFilePicker({
+                                suggestedName: name,
+                                types: [{ description: 'JSON 配置', accept: { 'application/json': ['.json'] } }],
+                            })
+                            const writable = await handle.createWritable()
+                            await writable.write(text)
+                            await writable.close()
+                            vant.showSuccessToast('已保存到：' + handle.name)
+                            return
+                        } catch (e) {
+                            if (e && e.name === 'AbortError') return // 用户主动取消，不提示
+                            // 其它错误（浏览器策略/非安全上下文）继续走下载降级
+                            console.warn('showSaveFilePicker 不可用，改用下载', e)
+                        }
+                    }
+
+                    // 降级：走服务端下载端点（普通链接 + Content-Disposition），兼容性最好，文件名由输入框指定。
+                    // 用隐藏 a 触发，避免当前页被导航走；提示写明位置，不谎报成功。
+                    try {
+                        vant.showToast({ message: '已开始下载「' + name + '」，请到本机「下载」目录查看', duration: 3000 })
+                        const a = document.createElement('a')
+                        a.href = exportUrl
+                        a.style.display = 'none'
+                        document.body.appendChild(a)
+                        a.click()
+                        document.body.removeChild(a)
+                    } catch (e) {
+                        vant.showFailToast('备份失败：浏览器未允许下载')
+                        console.error(e)
+                    }
+                }
+
+                function chooseRestoreFile() {
+                    const el = document.getElementById('restore-file-input')
+                    if (el) el.value = '', el.click()
+                }
+
+                async function restoreFileChange(e) {
+                    const file = e.target.files && e.target.files[0]
+                    e.target.value = '' // 允许重复选择同一文件
+                    if (!file) return
+                    restoreFileName.value = file.name
+                    try {
+                        const text = await readFileText(file)
+                        const obj = JSON.parse(stripJsonComments(text))
+                        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('格式错误')
+                        vant.showLoadingToast({ message: '恢复中...', forbidClick: true, duration: 0 })
+                        // 整包交给服务端：与 InitialConfigImporter 共用解析逻辑，
+                        // 备份里没有的内置主/互补节目单不会被覆盖（保持目标设备原值）。
+                        const resp = await requestApi('/api/config/restore', {
+                            method: 'POST',
+                            body: JSON.stringify(obj),
+                            headers: { 'Content-Type': 'application/json' },
+                        })
+                        const result = (await resp.text()).trim()
+                        vant.closeToast()
+                        if (!result.startsWith('success')) throw new Error('服务端恢复失败：' + result)
+                        await refreshSettings()
+                        vant.showSuccessToast('配置已恢复')
+                    } catch (err) {
+                        vant.closeToast()
+                        restoreFileName.value = ''
+                        vant.showFailToast('恢复失败：备份文件无效')
+                        console.error(err)
+                        await refreshSettings()
+                    }
+                }
+
                 async function confirmSettings() {
                     try {
                         vant.showLoadingToast({ message: '加载中...', forbidClick: true, duration: 0 })
@@ -299,10 +440,13 @@
                         })
                         await refreshSettings()
                         vant.closeToast()
+                        return true
                     } catch (e) {
+                        vant.closeToast()
                         vant.showFailToast('无法修改设置')
                         console.error(e)
-                        refreshSettings()
+                        await refreshSettings()
+                        return false
                     }
                 }
                 async function refreshSettings() {
@@ -340,6 +484,11 @@
                     tabActive,
                     settings,
                     confirmSettings,
+                    backupConfig,
+                    backupFileName,
+                    chooseRestoreFile,
+                    restoreFileChange,
+                    restoreFileName,
                     uploaderAfterRead,
                     iptvSources,
                     epgSources,

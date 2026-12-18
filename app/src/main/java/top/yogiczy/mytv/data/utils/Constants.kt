@@ -19,6 +19,12 @@ object Constants {
      */
     const val IPTV_SOURCE_URL = "http://127.0.0.1:8767/all.m3u"
 
+    /** 随包固化的内置默认直播源（assets），本地读取，不依赖网关启动 */
+    const val DEFAULT_IPTV_ASSET = "default_all.m3u"
+
+    /** 随包固化的备用直播源（assets）：央视频 webview 源 */
+    const val FALLBACK_IPTV_ASSET = "fallback_yangshipin.m3u"
+
     /**
      * IPTV源缓存时间（毫秒）
      */
