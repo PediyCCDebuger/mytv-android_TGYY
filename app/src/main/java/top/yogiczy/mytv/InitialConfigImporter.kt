@@ -8,7 +8,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import top.yogiczy.mytv.data.entities.FavoriteKey
 import top.yogiczy.mytv.data.entities.MediaSource
+import top.yogiczy.mytv.ui.utils.FavoriteStore
 import top.yogiczy.mytv.ui.utils.SP
 
 /**
@@ -89,6 +91,28 @@ object InitialConfigImporter {
             iptv.long("cacheTimeMs")?.let { SP.iptvSourceCacheTime = it }
             iptv.bool("channelChangeFlip")?.let { SP.iptvChannelChangeFlip = it }
             iptv.bool("channelNoSelect")?.let { SP.iptvChannelNoSelectEnable = it }
+            iptv.bool("favoriteEnabled")?.let { SP.iptvChannelFavoriteEnable = it }
+            iptv["favorites"]?.let { favElement ->
+                if (favElement is JsonArray && favElement.any { it is JsonObject }) {
+                    // 新版：按「源 id + 频道名」保存的全局收藏
+                    iptv.favoriteEntries("favorites")?.let {
+                        SP.iptvChannelFavoriteEntries = it.toSet()
+                        SP.iptvChannelFavoriteList = emptySet()
+                        SP.iptvChannelFavoriteMigrated = true
+                        FavoriteStore.notifyChanged()
+                    }
+                } else {
+                    // 旧版纯频道名：交给启动后的多源迁移展开到各源
+                    iptv.stringArray("favorites")?.let { names ->
+                        SP.iptvChannelFavoriteList = names.toSet()
+                        // 先绑定到默认源立即可见；下次启动再按各直播源实际频道展开
+                        SP.iptvChannelFavoriteEntries = names
+                            .map { FavoriteKey(SP.DEFAULT_IPTV_SOURCE_ID, it) }.toSet()
+                        SP.iptvChannelFavoriteMigrated = false
+                        FavoriteStore.notifyChanged()
+                    }
+                }
+            }
         }
         root["player"]?.asObject()?.let { player ->
             player.string("userAgent")?.takeIf { it.isNotBlank() }?.let { SP.videoPlayerUserAgent = it }
@@ -172,6 +196,22 @@ object InitialConfigImporter {
 
     private fun JsonObject.stringArray(key: String): List<String>? =
         (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+
+    private fun JsonObject.favoriteEntries(key: String): List<FavoriteKey>? =
+        (this[key] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.let {
+                    FavoriteKey(SP.DEFAULT_IPTV_SOURCE_ID, it)
+                }
+                is JsonObject -> {
+                    val sourceId = el.string("sourceId")?.takeIf { it.isNotBlank() }
+                        ?: SP.DEFAULT_IPTV_SOURCE_ID
+                    val channel = el.string("channel") ?: el.string("channelName")
+                    channel?.let { FavoriteKey(sourceId, it) }
+                }
+                else -> null
+            }
+        }
 
     private fun JsonObject.mediaSources(key: String): List<MediaSource>? {
         val arr = this[key] as? JsonArray ?: return null

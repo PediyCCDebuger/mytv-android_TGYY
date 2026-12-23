@@ -138,12 +138,21 @@ fun LeanbackSettingsPagedColumn(
             return
         }
 
-        val newFirst = (if (delta > 0) target else target - pageSize + 1)
-            .coerceIn(0, max(0, count - pageSize))
-
         selectedIndex = target
         onCursorChange(target)
-        coroutineScope.launch { listState.scrollToItem(newFirst) }
+        coroutineScope.launch {
+            if (delta > 0) {
+                // 下翻：目标项置于窗口顶部。到列表末尾时交给 LazyColumn 自动钳制到
+                // 最大滚动位置，保证最后一项完整可见。
+                // 此前用 (count - pageSize) 限制起始项会少滚一项，末尾项只露出一条白边
+                // （「更多设置」看不见即由此而来，与经典面板列表的修复保持一致）。
+                listState.scrollToItem(target)
+            } else {
+                val newFirst = (target - pageSize + 1)
+                    .coerceIn(0, max(0, count - pageSize))
+                listState.scrollToItem(newFirst)
+            }
+        }
     }
 
     fun handleKeyEvent(event: androidx.compose.ui.input.key.KeyEvent): Boolean {

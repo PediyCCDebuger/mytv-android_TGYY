@@ -67,14 +67,14 @@
                     <van-cell-group inset title="配置备份与恢复">
                         <van-cell title="备份配置">
                             <template #label>
-                                <span>导出为 json 文件（格式同内置初始配置；不含内置主节目单和互补节目单，其余设置全保留）。可改下面的文件名；支持保存窗口的浏览器会让你选位置，否则下载到本机「下载」目录</span>
+                                <span>导出为 json 文件（格式同内置初始配置；含主节目单、内置互补节目单与频道收藏，收藏按直播源区分，节目单失效时改文件再恢复即可，无需改 APK）。可改下面的文件名；支持保存窗口的浏览器会让你选位置，否则下载到本机「下载」目录</span>
                             </template>
                             <template #extra>
                                 <van-button size="small" type="primary" @click="backupConfig">备份配置</van-button>
                             </template>
                         </van-cell>
                         <van-field v-model="backupFileName" label="文件名" placeholder="mytv-config.json"></van-field>
-                        <van-cell title="恢复配置" :label="restoreFileName ? ('已选择：' + restoreFileName + '，点右侧按钮确认恢复') : '从本机选择备份的 json 文件（一般在「下载」目录）；备份里没有的内置节目单保持现状，恢复后立即生效'">
+                        <van-cell title="恢复配置" :label="restoreFileName ? ('已选择：' + restoreFileName + '，点右侧按钮确认恢复') : '从本机选择备份的 json 文件（一般在「下载」目录）；备份里的节目单地址会一并恢复，立即生效'">
                             <template #extra>
                                 <van-button size="small" type="primary" @click="chooseRestoreFile">恢复配置</van-button>
                             </template>
@@ -349,7 +349,7 @@
                 function saveEpg() { return saveSourceList('epg') }
 
                 // 配置备份：内容由服务端 /api/config/export 生成，格式与 assets/InitialConfig.json 一致
-                // （不含内置主节目单 xmlUrl 与内置互补节目单 builtinExtraUrls，其余设置全保留）。
+                // （含主节目单 xmlUrl 与内置互补节目单 builtinExtraUrls，改地址后恢复即可生效）。
                 // 优先用 showSaveFilePicker 弹系统保存窗口（可选目录与文件名，需安全上下文如 127.0.0.1）；
                 // 不支持时退化为普通链接下载到浏览器“下载”目录，并明确告知文件名与位置，绝不假报成功。
                 async function backupConfig() {
@@ -410,7 +410,7 @@
                         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('格式错误')
                         vant.showLoadingToast({ message: '恢复中...', forbidClick: true, duration: 0 })
                         // 整包交给服务端：与 InitialConfigImporter 共用解析逻辑，
-                        // 备份里没有的内置主/互补节目单不会被覆盖（保持目标设备原值）。
+                        // 备份里的内置主/互补节目单地址会一并恢复生效（改过的地址可用）。
                         const resp = await requestApi('/api/config/restore', {
                             method: 'POST',
                             body: JSON.stringify(obj),

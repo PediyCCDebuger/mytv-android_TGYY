@@ -9,7 +9,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import top.yogiczy.mytv.data.entities.FavoriteKey
 import top.yogiczy.mytv.data.entities.MediaSource
+import top.yogiczy.mytv.ui.utils.FavoriteStore
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.SettingsChangeBus
 
@@ -134,12 +136,11 @@ class LeanbackSettingsViewModel : ViewModel() {
             SP.iptvChannelFavoriteListVisible = value
         }
 
-    private var _iptvChannelFavoriteList by mutableStateOf(SP.iptvChannelFavoriteList)
-    var iptvChannelFavoriteList: Set<String>
-        get() = _iptvChannelFavoriteList
-        set(value) {
-            _iptvChannelFavoriteList = value
-            SP.iptvChannelFavoriteList = value
+    /** 全局收藏（源 + 频道名）；FavoriteStore.version 变化时自动重组刷新 */
+    val iptvChannelFavoriteEntries: Set<FavoriteKey>
+        get() {
+            FavoriteStore.version
+            return SP.iptvChannelFavoriteEntries
         }
 
     private var _epgEnable by mutableStateOf(SP.epgEnable)

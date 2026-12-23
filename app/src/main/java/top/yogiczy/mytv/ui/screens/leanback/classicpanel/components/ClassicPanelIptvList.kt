@@ -3,9 +3,6 @@ package top.yogiczy.mytv.ui.screens.leanback.classicpanel.components
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -45,8 +42,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -55,16 +50,20 @@ import androidx.tv.foundation.lazy.list.TvLazyColumn
 import androidx.tv.foundation.lazy.list.TvLazyListState
 import androidx.tv.foundation.lazy.list.itemsIndexed
 import androidx.tv.material3.ListItemDefaults
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgList.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.EpgProgramme.Companion.progress
 import top.yogiczy.mytv.data.entities.EpgProgrammeCurrent
+import top.yogiczy.mytv.data.entities.FavoriteIptv
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroup
 import top.yogiczy.mytv.data.entities.IptvList
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.utils.detectTapAndLongPress
 import kotlin.math.max
 
 @Composable
@@ -75,13 +74,18 @@ fun LeanbackClassicPanelIptvList(
     epgListProvider: () -> EpgList = { EpgList() },
     initialIptvProvider: () -> Iptv = { Iptv() },
     channelNoProvider: (Iptv) -> Int = { 0 },
+    favoriteItemsProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     onIptvSelected: (Iptv) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onIptvFocused: (Iptv, FocusRequester) -> Unit = { _, _ -> },
     showProgrammeProgressProvider: () -> Boolean = { false },
-    @Suppress("UNUSED_PARAMETER") isFavoriteListProvider: () -> Boolean = { false },
+    isFavoriteListProvider: () -> Boolean = { false },
     onUserAction: () -> Unit = {},
 ) {
+    val isFavoriteList = isFavoriteListProvider()
+    val favoriteItems = favoriteItemsProvider()
     val iptvList = iptvListProvider()
     val initialIptv = initialIptvProvider()
 
@@ -230,14 +234,18 @@ fun LeanbackClassicPanelIptvList(
                 native.action == AndroidKeyEvent.ACTION_DOWN && native.repeatCount == 1 -> {
                     longPressHandled.value = true
                     onUserAction()
-                    iptvList.getOrNull(selectedIndex)?.let { onIptvFavoriteToggle(it) }
+                    val fav = favoriteItems.getOrNull(selectedIndex)
+                    if (isFavoriteList && fav != null) onFavoriteIptvToggle(fav)
+                    else iptvList.getOrNull(selectedIndex)?.let { onIptvFavoriteToggle(it) }
                     true
                 }
 
                 native.action == AndroidKeyEvent.ACTION_UP -> {
                     if (!longPressHandled.value) {
                         onUserAction()
-                        iptvList.getOrNull(selectedIndex)?.let { onIptvSelected(it) }
+                        val fav = favoriteItems.getOrNull(selectedIndex)
+                        if (isFavoriteList && fav != null) onFavoriteIptvSelected(fav)
+                        else iptvList.getOrNull(selectedIndex)?.let { onIptvSelected(it) }
                     }
                     longPressHandled.value = false
                     true
@@ -286,10 +294,24 @@ fun LeanbackClassicPanelIptvList(
             }
             .background(MaterialTheme.colorScheme.background.copy(0.8f)),
     ) {
-        itemsIndexed(iptvList, key = { _, iptv -> iptv.urlList.firstOrNull() ?: iptv.channelName }) { index, iptv ->
+        itemsIndexed(
+            iptvList,
+            key = { index, iptv ->
+                if (isFavoriteList) "fav_$index"
+                else iptv.urlList.firstOrNull() ?: iptv.channelName
+            },
+        ) { index, iptv ->
+            val favoriteItem = favoriteItems.getOrNull(index)
             LeanbackClassicPanelIptvItem(
                 iptvProvider = { iptv },
-                channelNoProvider = { channelNoProvider(iptv) },
+                channelNoProvider = {
+                    if (isFavoriteList && favoriteItem != null) favoriteItem.channelNo
+                    else channelNoProvider(iptv)
+                },
+                // 收藏项标注所属直播源，多个源收藏同名频道时可直接区分
+                sourceLabelProvider = {
+                    if (isFavoriteList && favoriteItem != null) favoriteItem.sourceName else ""
+                },
                 epgProgrammeCurrentProvider = { epgListProvider().currentProgrammes(iptv) },
                 isSelectedProvider = { index == selectedIndex },
                 // 焦点在节目单那一侧时，这里的高亮要弱化，避免两处白底分不清焦点在哪
@@ -299,7 +321,19 @@ fun LeanbackClassicPanelIptvList(
                 onClick = {
                     onUserAction()
                     selectedIndex = index
-                    onIptvSelected(iptv)
+                    if (isFavoriteList && favoriteItem != null)
+                        onFavoriteIptvSelected(favoriteItem)
+                    else
+                        onIptvSelected(iptv)
+                },
+                // 触屏/鼠标左键长按收藏（与遥控器长按确认键等价）
+                onLongClick = {
+                    onUserAction()
+                    selectedIndex = index
+                    if (isFavoriteList && favoriteItem != null)
+                        onFavoriteIptvToggle(favoriteItem)
+                    else
+                        onIptvFavoriteToggle(iptv)
                 },
             )
         }
@@ -311,18 +345,22 @@ private fun LeanbackClassicPanelIptvItem(
     modifier: Modifier = Modifier,
     iptvProvider: () -> Iptv = { Iptv() },
     channelNoProvider: () -> Int = { 0 },
+    sourceLabelProvider: () -> String = { "" },
     epgProgrammeCurrentProvider: () -> EpgProgrammeCurrent? = { null },
     isSelectedProvider: () -> Boolean = { false },
     isListFocusedProvider: () -> Boolean = { true },
     showProgrammeProgressProvider: () -> Boolean = { false },
     onClick: () -> Unit = {},
+    onLongClick: () -> Unit = {},
 ) {
     val iptv = iptvProvider()
     val channelNo = channelNoProvider()
+    val sourceLabel = sourceLabelProvider()
     val isSelected = isSelectedProvider()
     val listFocused = isListFocusedProvider()
-    // 点击回调随重组变化（索引会变），用最新引用，避免手势协程里拿到旧闭包
+    // 点击/长按回调随重组变化（索引会变），用最新引用，避免手势协程里拿到旧闭包
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
     // 用“分钟桶”作为记忆键：避免每次重组都扫描 EPG（解决打开/滚动卡顿），
     // 同时每分钟刷新一次“正在播放”，兼顾流畅与实时
     val minuteBucket = System.currentTimeMillis() / 60_000L
@@ -342,22 +380,13 @@ private fun LeanbackClassicPanelIptvItem(
         Box(
             modifier = Modifier
                 .clip(ListItemDefaults.shape().shape)
-                // 点击选台由这一层统一接管：在 Initial 阶段取事件，
-                // 父级先于子级拿到指针，不受列表项内部点击实现（以及 canFocus=false）影响。
-                // 拿到 up 后 consume，保证同一次点击只触发一次。
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(
-                            requireUnconsumed = false,
-                            pass = PointerEventPass.Initial,
-                        )
-                        val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                        if (up != null) {
-                            up.consume()
-                            currentOnClick()
-                        }
-                    }
-                },
+                // 点击选台 / 长按收藏由这一层在 Initial 阶段统一接管，
+                // 不受列表项内部点击实现（以及 canFocus=false）影响；
+                // 触屏、鼠标左键长按均等价遥控器长按确认键。
+                .detectTapAndLongPress(
+                    onTap = { currentOnClick() },
+                    onLongPress = { currentOnLongClick() },
+                ),
         ) {
             androidx.tv.material3.ListItem(
                 modifier = modifier
@@ -379,6 +408,16 @@ private fun LeanbackClassicPanelIptvItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                },
+                trailingContent = {
+                    if (sourceLabel.isNotBlank()) {
+                        Text(
+                            text = sourceLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            modifier = Modifier.alpha(0.75f),
+                        )
+                    }
                 },
                 supportingContent = {
                     // 节目单往往比列表宽度长，被截断后看不全。

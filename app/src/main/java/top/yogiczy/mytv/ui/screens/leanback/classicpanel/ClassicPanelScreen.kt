@@ -41,6 +41,7 @@ import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgList.Companion.firstForIptv
 import top.yogiczy.mytv.data.entities.EpgProgramme
 import top.yogiczy.mytv.data.entities.EpgProgrammeList
+import top.yogiczy.mytv.data.entities.FavoriteIptv
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroup
 import top.yogiczy.mytv.data.entities.IptvGroupList
@@ -72,12 +73,14 @@ fun LeanbackClassicPanelScreen(
     onSwitchSource: (String) -> Unit = {},
     currentIptvProvider: () -> Iptv = { Iptv() },
     showProgrammeProgressProvider: () -> Boolean = { false },
+    onIptvSelected: (Iptv) -> Unit = {},
     iptvFavoriteEnableProvider: () -> Boolean = { true },
-    iptvFavoriteListProvider: () -> ImmutableList<String> = { persistentListOf() },
+    favoriteIptvListProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     iptvFavoriteListVisibleProvider: () -> Boolean = { false },
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
-    onIptvSelected: (Iptv) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
     onEpgListVisibleChange: (Boolean) -> Unit = {},
     /** 面板实际占屏宽比例（含节目单），供网页源按真实宽度裁剪，避免硬编码留下黑块 */
@@ -106,10 +109,12 @@ fun LeanbackClassicPanelScreen(
             showProgrammeProgressProvider = showProgrammeProgressProvider,
             onIptvSelected = onIptvSelected,
             iptvFavoriteEnableProvider = iptvFavoriteEnableProvider,
-            iptvFavoriteListProvider = iptvFavoriteListProvider,
+            favoriteIptvListProvider = favoriteIptvListProvider,
             iptvFavoriteListVisibleProvider = iptvFavoriteListVisibleProvider,
             onIptvFavoriteListVisibleChange = onIptvFavoriteListVisibleChange,
+            onFavoriteIptvSelected = onFavoriteIptvSelected,
             onIptvFavoriteToggle = onIptvFavoriteToggle,
+            onFavoriteIptvToggle = onFavoriteIptvToggle,
             onProgrammeSelected = onProgrammeSelected,
             onEpgListVisibleChange = onEpgListVisibleChange,
             onPanelWidthFraction = onPanelWidthFraction,
@@ -169,10 +174,12 @@ private fun LeanbackClassicPanelScreenContent(
     showProgrammeProgressProvider: () -> Boolean = { false },
     onIptvSelected: (Iptv) -> Unit = {},
     iptvFavoriteEnableProvider: () -> Boolean = { true },
-    iptvFavoriteListProvider: () -> ImmutableList<String> = { persistentListOf() },
+    favoriteIptvListProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     iptvFavoriteListVisibleProvider: () -> Boolean = { false },
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onProgrammeSelected: (Iptv, EpgProgramme) -> Unit = { _, _ -> },
     onEpgListVisibleChange: (Boolean) -> Unit = {},
     onPanelWidthFraction: (Float) -> Unit = {},
@@ -194,8 +201,10 @@ private fun LeanbackClassicPanelScreenContent(
 
     // 全局频道编号（扁平总列表序号），与“数字选台”(iptvGroupList.iptvList[N-1]) 保持一致，
     // 这样列表里显示的数字即为遥控器数字键可直达的频道号
-    val channelNoMap = remember {
-        iptvGroupListProvider().iptvList.mapIndexed { index, iptv -> iptv to (index + 1) }.toMap()
+    // 必须随当前源频道列表重算：此前 remember 无 key，切源后仍缓存旧源的
+    // 「频道→序号」映射，新源频道（含收藏列表中的频道）查不到编号，序号全部消失
+    val channelNoMap = remember(iptvGroupList) {
+        iptvGroupList.iptvList.mapIndexed { index, iptv -> iptv to (index + 1) }.toMap()
     }
 
     var epgListVisible by remember { mutableStateOf(false) }
@@ -297,16 +306,18 @@ private fun LeanbackClassicPanelScreenContent(
             iptvGroupProvider = { focusedIptvGroup },
             iptvListProvider = {
                 if (focusedIptvGroup == LeanbackClassicPanelScreenFavoriteIptvGroup)
-                    IptvList(iptvGroupListProvider().iptvList
-                        .filter { iptvFavoriteListProvider().contains(it.channelName) })
+                    IptvList(favoriteIptvListProvider().map { it.iptv })
                 else
                     focusedIptvGroup.iptvList
             },
             epgListProvider = epgListProvider,
             initialIptvProvider = currentIptvProvider,
             channelNoProvider = { channelNoMap[it] ?: 0 },
+            favoriteItemsProvider = favoriteIptvListProvider,
             onIptvSelected = onIptvSelected,
+            onFavoriteIptvSelected = onFavoriteIptvSelected,
             onIptvFavoriteToggle = onIptvFavoriteToggle,
+            onFavoriteIptvToggle = onFavoriteIptvToggle,
             onIptvFocused = { iptv, focusRequester ->
                 focusedIptv = iptv
                 focusedIptvFocusRequester = focusRequester

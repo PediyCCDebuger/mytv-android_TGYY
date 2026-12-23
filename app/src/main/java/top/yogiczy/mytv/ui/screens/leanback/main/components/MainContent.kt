@@ -32,7 +32,10 @@ import kotlinx.coroutines.launch
 import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgReservation
+import top.yogiczy.mytv.data.entities.FavoriteIptv
+import top.yogiczy.mytv.data.entities.FavoriteKey
 import top.yogiczy.mytv.data.entities.EpgList.Companion.currentProgrammes
+import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
@@ -53,6 +56,7 @@ import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.components.LeanbackCatchupControlScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.utils.CatchupSupport
+import top.yogiczy.mytv.ui.utils.FavoriteStore
 import top.yogiczy.mytv.ui.utils.ReservationStore
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.handleLeanbackDragGestures
@@ -104,6 +108,46 @@ fun LeanbackMainContent(
         iptvSources.firstOrNull { it.id == currentSourceId }?.groupList?.let {
             mainContentState.updateGroupList(it)
         }
+    }
+
+    // 旧版按频道名收藏 → 按「源 + 频道名」一次性迁移
+    LaunchedEffect(iptvSources) {
+        FavoriteStore.migrateIfNeeded(iptvSources)
+    }
+
+    // 全局收藏列表：按源顺序展示，每条都带所属源名称与在该源中的频道序号
+    FavoriteStore.version
+    val favoriteKeys = settingsViewModel.iptvChannelFavoriteEntries
+    val favoriteIptvs = remember(iptvSources, favoriteKeys) {
+        FavoriteStore.buildFavorites(iptvSources, favoriteKeys)
+    }
+
+    // 点击收藏：切回收藏所在的直播源，并播放该源自己的频道地址
+    val onFavoriteIptvSelected: (FavoriteIptv) -> Unit = { item ->
+        val entry = iptvSources.firstOrNull { it.id == item.sourceId }
+        if (entry == null) {
+            LeanbackToastState.I.showToast("收藏所在直播源暂不可用：${item.sourceName}")
+        } else {
+            if (item.sourceId != currentSourceId) {
+                onSwitchSource(item.sourceId)
+                mainContentState.setGroupListWithoutPlaying(entry.groupList)
+            }
+            mainContentState.changeCurrentIptv(item.iptv)
+        }
+    }
+
+    // 在当前源列表里长按收藏/取消收藏（记住源 id，避免跨源同名混淆）
+    val onCurrentIptvFavoriteToggle: (Iptv) -> Unit = { iptv ->
+        if (settingsViewModel.iptvChannelFavoriteEnable) {
+            val added = FavoriteStore.toggle(FavoriteKey(currentSourceId, iptv.channelName))
+            LeanbackToastState.I.showToast("${if (added) "已收藏" else "取消收藏"}: ${iptv.channelName}")
+        }
+    }
+
+    // 在收藏列表里长按：只取消收藏对应源的那一条
+    val onFavoriteIptvToggle: (FavoriteIptv) -> Unit = { item ->
+        val added = FavoriteStore.toggle(item.key)
+        LeanbackToastState.I.showToast("${if (added) "已收藏" else "取消收藏"}: ${item.iptv.channelName}（${item.sourceName}）")
     }
     val panelChannelNoSelectState = rememberLeanbackPanelChannelNoSelectState(
         onChannelNoConfirm = {
@@ -338,18 +382,10 @@ fun LeanbackMainContent(
                     videoPlayerMetadataProvider = { videoPlayerState.metadata },
                     showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
                     onIptvSelected = { mainContentState.changeCurrentIptv(it) },
-                    onIptvFavoriteToggle = {
-                        if (!settingsViewModel.iptvChannelFavoriteEnable) return@LeanbackPanelScreen
-
-                        if (settingsViewModel.iptvChannelFavoriteList.contains(it.channelName)) {
-                            settingsViewModel.iptvChannelFavoriteList -= it.channelName
-                            LeanbackToastState.I.showToast("取消收藏: ${it.channelName}")
-                        } else {
-                            settingsViewModel.iptvChannelFavoriteList += it.channelName
-                            LeanbackToastState.I.showToast("已收藏: ${it.channelName}")
-                        }
-                    },
-                    iptvFavoriteListProvider = { settingsViewModel.iptvChannelFavoriteList.toImmutableList() },
+                    onIptvFavoriteToggle = onCurrentIptvFavoriteToggle,
+                    favoriteIptvListProvider = { favoriteIptvs.toImmutableList() },
+                    onFavoriteIptvSelected = onFavoriteIptvSelected,
+                    onFavoriteIptvToggle = onFavoriteIptvToggle,
                     iptvFavoriteListVisibleProvider = { settingsViewModel.iptvChannelFavoriteListVisible },
                     onIptvFavoriteListVisibleChange = {
                         settingsViewModel.iptvChannelFavoriteListVisible = it
@@ -368,18 +404,10 @@ fun LeanbackMainContent(
                     currentIptvProvider = { mainContentState.currentIptv },
                     showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
                     onIptvSelected = { mainContentState.changeCurrentIptv(it) },
-                    onIptvFavoriteToggle = {
-                        if (!settingsViewModel.iptvChannelFavoriteEnable) return@LeanbackClassicPanelScreen
-
-                        if (settingsViewModel.iptvChannelFavoriteList.contains(it.channelName)) {
-                            settingsViewModel.iptvChannelFavoriteList -= it.channelName
-                            LeanbackToastState.I.showToast("取消收藏: ${it.channelName}")
-                        } else {
-                            settingsViewModel.iptvChannelFavoriteList += it.channelName
-                            LeanbackToastState.I.showToast("已收藏: ${it.channelName}")
-                        }
-                    },
-                    iptvFavoriteListProvider = { settingsViewModel.iptvChannelFavoriteList.toImmutableList() },
+                    onIptvFavoriteToggle = onCurrentIptvFavoriteToggle,
+                    favoriteIptvListProvider = { favoriteIptvs.toImmutableList() },
+                    onFavoriteIptvSelected = onFavoriteIptvSelected,
+                    onFavoriteIptvToggle = onFavoriteIptvToggle,
                     iptvFavoriteListVisibleProvider = { settingsViewModel.iptvChannelFavoriteListVisible },
                     onIptvFavoriteListVisibleChange = {
                         settingsViewModel.iptvChannelFavoriteListVisible = it

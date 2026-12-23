@@ -210,8 +210,8 @@ object HttpServer : Loggable() {
      * 以附件形式返回并用 Content-Disposition 指定文件名。
      *
      * 备份结构为 epg/iptv/player/ui/app 五分组，逐项带注释，打开文件即可看懂每个选项。
-     * 按用户要求【不导出内置主节目单 xmlUrl、内置互补节目单 builtinExtraUrls、内置默认源 __default__】，
-     * 恢复时这些项保持目标设备原值。
+     * 含内置主节目单 xmlUrl 与内置互补节目单 builtinExtraUrls：节目单失效时直接改备份文件再恢复即可，
+     * 无需改 APK。内置默认直播源 __default__ 不写入，读取时自动补回并排在首位。
      */
     private fun handleExportConfig(
         request: AsyncHttpServerRequest,
@@ -244,6 +244,40 @@ object HttpServer : Loggable() {
             }
         }
 
+        fun stringArray(list: List<String>): String {
+            if (list.isEmpty()) return "[]"
+            return buildString {
+                append("[\n")
+                list.forEachIndexed { i, s ->
+                    append("      ").append(Json.encodeToString(s))
+                    if (i != list.lastIndex) append(",")
+                    append("\n")
+                }
+                append("    ]")
+            }
+        }
+
+        fun favoriteEntries(): String {
+            val entries = SP.iptvChannelFavoriteEntries
+            if (entries.isEmpty()) return "[]"
+            val sourceNames = SP.iptvSourceList.associateBy { it.id }
+            return buildString {
+                append("[\n")
+                val sorted = entries.sortedWith(compareBy({ it.sourceId }, { it.channelName }))
+                sorted.forEachIndexed { i, k ->
+                    append("      {\"sourceId\":").append(Json.encodeToString(k.sourceId))
+                    append(",\"source\":").append(
+                        Json.encodeToString(sourceNames[k.sourceId]?.name ?: "已删除源")
+                    )
+                    append(",\"channel\":").append(Json.encodeToString(k.channelName))
+                    append("}")
+                    if (i != sorted.lastIndex) append(",")
+                    append("\n")
+                }
+                append("    ]")
+            }
+        }
+
         val deviceType = when (SP.appDeviceDisplayType) {
             SP.AppDeviceDisplayType.MOBILE -> "mobile"
             SP.AppDeviceDisplayType.PAD -> "pad"
@@ -257,15 +291,23 @@ object HttpServer : Loggable() {
             appendLine("  // 由 APP「备份配置」导出，格式与内置初始配置一致，可直接用于「恢复配置」。")
             appendLine("  // 支持 // 行注释，注释可随意删改，不影响解析。")
             appendLine("  // 类型：true/false 为布尔，数字不加引号，网址/文本加双引号。")
-            appendLine("  // 按备份规则：内置主节目单、内置互补节目单、内置默认直播源均不在本文件内，")
-            appendLine("  // 恢复时这三项保持目标设备现状。")
+            appendLine("  // 含内置主节目单 xmlUrl 与内置互补节目单 builtinExtraUrls：")
+            appendLine("  // 节目单失效时直接改这里的地址再「恢复配置」即可，无需修改 APK。")
+            appendLine("  // 内置默认直播源不写入，恢复时自动补回并排在首位。")
             appendLine("  // ============================================================")
             appendLine()
             appendLine("  \"epg\": {")
             appendLine("    // 是否启用节目单")
             appendLine("    \"enabled\": ${SP.epgEnable},")
             appendLine()
-            appendLine("    // 自定义节目单源（内置互补源不在本文件内，会随目标设备现状保留）。")
+            appendLine("    // 主节目单地址（国内央视/卫视，tvg-id 匹配频道）")
+            appendLine("    \"xmlUrl\": ${Json.encodeToString(SP.epgXmlUrl)},")
+            appendLine()
+            appendLine("    // 内置互补节目单源：同一频道缺节目/缺某天时由这些源补齐。")
+            appendLine("    // 【内置 EPG 失效时，重点改这里】换成任意可用的 xml.gz 地址即可。")
+            appendLine("    \"builtinExtraUrls\": ${stringArray(SP.epgBuiltinExtraUrls)},")
+            appendLine()
+            appendLine("    // 自定义节目单源（与上面的互补源一起后台加载、自动合并去重）。")
             appendLine("    // 每个源四字段：id=唯一标识 name=显示名称 url=节目单地址(.xml/.xml.gz) enabled=启用")
             appendLine("    // 多个源用逗号分隔，最后一行不加逗号；不需要自定义就保持 []。")
             appendLine("    \"sources\": ${mediaSources(SP.epgSourceList)},")
@@ -289,7 +331,14 @@ object HttpServer : Loggable() {
             appendLine("    \"channelChangeFlip\": ${SP.iptvChannelChangeFlip},")
             appendLine()
             appendLine("    // 是否启用数字选台")
-            appendLine("    \"channelNoSelect\": ${SP.iptvChannelNoSelectEnable}")
+            appendLine("    \"channelNoSelect\": ${SP.iptvChannelNoSelectEnable},")
+            appendLine()
+            appendLine("    // 是否启用频道收藏")
+            appendLine("    \"favoriteEnabled\": ${SP.iptvChannelFavoriteEnable},")
+            appendLine()
+            appendLine("    // 已收藏的频道（按「直播源 + 频道名」区分，点击时播放对应源的该频道）。")
+            appendLine("    // sourceId 为源标识、source 为源名备注、channel 为频道名；也可直接写旧版纯频道名字符串。")
+            appendLine("    \"favorites\": ${favoriteEntries()}")
             appendLine("  },")
             appendLine()
             appendLine("  \"player\": {")
@@ -342,8 +391,8 @@ object HttpServer : Loggable() {
 
     /**
      * 配置恢复端点：接收与 InitialConfig.json 同格式的 JSON（备份文件即此格式），
-     * 复用 InitialConfigImporter.applyAll 逐字段写入 SP —— 备份里没有的字段
-     * （内置主节目单 xmlUrl、内置互补节目单 builtinExtraUrls）保持目标设备原值。
+     * 复用 InitialConfigImporter.applyAll 逐字段写入 SP —— 只覆盖备份里显式写出的字段，
+     * 含内置主节目单 xmlUrl、内置互补节目单 builtinExtraUrls（改过的地址可在此恢复生效）。
      */
     private fun handleRestoreConfig(
         request: AsyncHttpServerRequest,
@@ -354,6 +403,7 @@ object HttpServer : Loggable() {
             val root = Json.parseToJsonElement(body.toString()) as? JsonObject
                 ?: throw IllegalArgumentException("根节点不是对象")
             InitialConfigImporter.applyAll(root)
+            FavoriteStore.notifyChanged()
             IptvRepository().clearCache()
             EpgRepository().clearCache()
             SettingsChangeBus.notifyChanged()

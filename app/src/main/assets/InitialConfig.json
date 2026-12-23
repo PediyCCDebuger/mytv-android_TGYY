@@ -74,7 +74,15 @@
     "channelChangeFlip": false,
 
     // 是否启用数字选台
-    "channelNoSelect": true
+    "channelNoSelect": true,
+
+    // 是否启用频道收藏
+    "favoriteEnabled": true,
+
+    // 已收藏的频道（按「直播源 + 频道名」区分，点击时播放对应源的该频道）。
+    // 每项写成 {"sourceId": "源标识", "channel": "频道名"}，sourceId 为 __default__ 表示内置默认源；
+    // 也可沿用旧版纯频道名字符串，恢复后会自动展开到含该频道的直播源。
+    "favorites": []
   },
 
   "player": {

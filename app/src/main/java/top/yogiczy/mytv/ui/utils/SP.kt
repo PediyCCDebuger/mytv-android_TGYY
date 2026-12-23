@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import top.yogiczy.mytv.data.entities.FavoriteKey
 import top.yogiczy.mytv.data.entities.MediaSource
 import top.yogiczy.mytv.data.utils.Constants
 
@@ -78,8 +79,14 @@ object SP {
         /** 显示直播源频道收藏列表 */
         IPTV_CHANNEL_FAVORITE_LIST_VISIBLE,
 
-        /** 直播源频道收藏列表 */
+        /** 直播源频道收藏列表（旧版：仅频道名，供一次性迁移） */
         IPTV_CHANNEL_FAVORITE_LIST,
+
+        /** 全局频道收藏列表（新版：JSON FavoriteKey 集合） */
+        IPTV_CHANNEL_FAVORITE_ENTRIES,
+
+        /** 旧版按频道名收藏是否已迁移到按「源+频道名」 */
+        IPTV_CHANNEL_FAVORITE_MIGRATED,
 
         /** ==================== 节目单 ==================== */
         /** 启用节目单 */
@@ -302,10 +309,24 @@ object SP {
         set(value) = sp.edit().putBoolean(KEY.IPTV_CHANNEL_FAVORITE_LIST_VISIBLE.name, value)
             .apply()
 
-    /** 直播源频道收藏列表 */
+    /** 直播源频道收藏列表（旧版：仅频道名，供一次性迁移） */
     var iptvChannelFavoriteList: Set<String>
         get() = sp.getStringSet(KEY.IPTV_CHANNEL_FAVORITE_LIST.name, emptySet()) ?: emptySet()
         set(value) = sp.edit().putStringSet(KEY.IPTV_CHANNEL_FAVORITE_LIST.name, value).apply()
+
+    /** 全局频道收藏（按「源 id + 频道名」区分，点收藏可播放对应源的该频道） */
+    var iptvChannelFavoriteEntries: Set<FavoriteKey>
+        get() = (sp.getStringSet(KEY.IPTV_CHANNEL_FAVORITE_ENTRIES.name, emptySet()) ?: emptySet())
+            .mapNotNull { FavoriteKey.decode(it) }.toSet()
+        set(value) = sp.edit().putStringSet(
+            KEY.IPTV_CHANNEL_FAVORITE_ENTRIES.name,
+            value.map { FavoriteKey.encode(it.sourceId, it.channelName) }.toSet()
+        ).apply()
+
+    /** 旧版按频道名收藏是否已迁移 */
+    var iptvChannelFavoriteMigrated: Boolean
+        get() = sp.getBoolean(KEY.IPTV_CHANNEL_FAVORITE_MIGRATED.name, false)
+        set(value) = sp.edit().putBoolean(KEY.IPTV_CHANNEL_FAVORITE_MIGRATED.name, value).apply()
 
     /** ==================== 节目单 ==================== */
     /** 启用节目单 */

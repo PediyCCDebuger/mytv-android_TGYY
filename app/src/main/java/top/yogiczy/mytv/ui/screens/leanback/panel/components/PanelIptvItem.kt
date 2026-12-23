@@ -33,12 +33,14 @@ import top.yogiczy.mytv.data.entities.EpgProgramme
 import top.yogiczy.mytv.data.entities.EpgProgramme.Companion.progress
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.utils.detectTapAndLongPress
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 @Composable
 fun LeanbackPanelIptvItem(
     modifier: Modifier = Modifier,
     iptvProvider: () -> Iptv = { Iptv() },
+    sourceLabelProvider: () -> String = { "" },
     currentProgrammeProvider: () -> EpgProgramme? = { null },
     showProgrammeProgressProvider: () -> Boolean = { false },
     onIptvSelected: () -> Unit = {},
@@ -52,6 +54,7 @@ fun LeanbackPanelIptvItem(
     val focusRequester = remember { FocusRequester() }
 
     val iptv = iptvProvider()
+    val sourceLabel = sourceLabelProvider()
     val currentProgramme = currentProgrammeProvider()
     val showProgrammeProgress = showProgrammeProgressProvider()
 
@@ -72,6 +75,10 @@ fun LeanbackPanelIptvItem(
                 isFocused = it.isFocused || it.hasFocus
                 if (isFocused) onFocused()
             }
+            // 手机触屏 / 模拟器鼠标左键长按收藏（与遥控器长按确认键等价）
+            .detectTapAndLongPress(
+                onLongPress = { onIptvFavoriteToggle() },
+            )
             .handleLeanbackKeyEvents(
                 onSelect = {
                     if (isFocused) onIptvSelected()
@@ -108,7 +115,7 @@ fun LeanbackPanelIptvItem(
                 verticalArrangement = Arrangement.SpaceAround,
             ) {
                 Text(
-                    text = iptv.name,
+                    text = if (sourceLabel.isNotBlank()) "${iptv.name}·$sourceLabel" else iptv.name,
                     style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     color = if (isFocused) MaterialTheme.colorScheme.background

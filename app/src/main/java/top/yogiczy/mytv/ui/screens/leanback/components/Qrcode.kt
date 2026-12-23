@@ -100,7 +100,7 @@ fun LeanbackQrcodeDialog(
     }
 }
 
-private fun openLocalSettingsInBrowser(context: Context) {
+fun openLocalSettingsInBrowser(context: Context) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:10481"))
     try {
         context.startActivity(intent)

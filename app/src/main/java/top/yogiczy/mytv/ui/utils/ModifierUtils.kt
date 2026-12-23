@@ -2,16 +2,23 @@ package top.yogiczy.mytv.ui.utils
 
 import android.os.Build
 import android.view.KeyEvent
+import android.view.ViewConfiguration
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlin.math.absoluteValue
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun Modifier.handleLeanbackKeyEvents(
     onKeyTap: Map<Int, () -> Unit> = emptyMap(),
@@ -195,3 +202,60 @@ fun Modifier.handleLeanbackUserAction(onHandle: () -> Unit) =
                 onPress = { onHandle() },
             )
         }
+
+/**
+ * 在 Initial 阶段识别点击与长按，手机触屏和模拟器鼠标左键长按均适用。
+ *
+ * 不能用 detectTapGestures：Compose 1.6 的 pointerInput 无法指定 pass，
+ * 而 TV 列表项内部的 clickable 会先消费指针、面板外层的 detectTapGestures
+ * 又会吞掉点击，因此与本项目点击选台一致，在 Initial 阶段优先接管指针。
+ */
+@Composable
+fun Modifier.detectTapAndLongPress(
+    onTap: () -> Unit = {},
+    onLongPress: () -> Unit = {},
+): Modifier {
+    val context = LocalContext.current
+    val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial,
+            )
+            var released = false
+            var cancelled = false
+            val finished = withTimeoutOrNull(longPressTimeoutMs) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if ((change.position - down.position).getDistance() > touchSlop) {
+                        cancelled = true
+                        break
+                    }
+                    if (!change.pressed) {
+                        change.consume()
+                        released = true
+                        break
+                    }
+                }
+                false
+            }
+            if (finished == null && !cancelled) {
+                onLongPress()
+                // 长按触发后等抬手并消费，避免同一次操作被父级当成点击（如误关面板）
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        change.consume()
+                        break
+                    }
+                }
+            } else if (released) {
+                onTap()
+            }
+        }
+    }
+}

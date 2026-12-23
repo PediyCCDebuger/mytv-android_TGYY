@@ -14,11 +14,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.foundation.lazy.list.TvLazyColumn
 import kotlinx.coroutines.delay
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackQrcode
+import top.yogiczy.mytv.ui.screens.leanback.components.openLocalSettingsInBrowser
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.HttpServer
 
@@ -29,6 +30,7 @@ fun LeanbackSettingsCategoryMore(
     onExitContent: () -> Unit = {},
     serverUrl: String = HttpServer.serverUrl,
 ) {
+    val context = LocalContext.current
 
     LeanbackSettingsPagedColumn(
         modifier = modifier,
@@ -45,6 +47,9 @@ fun LeanbackSettingsCategoryMore(
                 selected = isSelected,
                 headlineContent = "设置页面",
                 trailingContent = serverUrl,
+                remoteConfig = true,
+                // 本机直接打开 127.0.0.1:10481，不依赖扫码；装在手机上时同样可用
+                onSelected = { openLocalSettingsInBrowser(context) },
             )
 
             else -> {

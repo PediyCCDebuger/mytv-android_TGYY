@@ -28,11 +28,14 @@ import androidx.tv.foundation.lazy.grid.TvGridCells
 import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
 import androidx.tv.foundation.lazy.grid.itemsIndexed
 import androidx.tv.foundation.lazy.grid.rememberTvLazyGridState
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yogiczy.mytv.data.entities.Epg
 import top.yogiczy.mytv.data.entities.Epg.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgList.Companion.firstForIptv
+import top.yogiczy.mytv.data.entities.FavoriteIptv
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvList
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
@@ -44,12 +47,12 @@ import kotlin.math.min
 @Composable
 fun LeanbackPanelIptvFavoriteList(
     modifier: Modifier = Modifier,
-    iptvListProvider: () -> IptvList = { IptvList() },
+    favoriteIptvListProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     epgListProvider: () -> EpgList = { EpgList() },
     currentIptvProvider: () -> Iptv = { Iptv() },
     showProgrammeProgressProvider: () -> Boolean = { false },
-    onIptvSelected: (Iptv) -> Unit = {},
-    onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onClose: () -> Unit = {},
     onUserAction: () -> Unit = {},
 ) {
@@ -57,7 +60,8 @@ fun LeanbackPanelIptvFavoriteList(
     val childPadding = rememberLeanbackChildPadding()
 
     var key by remember { mutableIntStateOf(0) }
-    val iptvList = remember(key) { iptvListProvider() }
+    val favoriteItems = favoriteIptvListProvider()
+    val iptvList = remember(key) { IptvList(favoriteItems.map { it.iptv }) }
     val listState = rememberTvLazyGridState(max(0, iptvList.indexOf(currentIptvProvider())))
 
     var hasFocused by rememberSaveable { mutableStateOf(false) }
@@ -102,19 +106,23 @@ fun LeanbackPanelIptvFavoriteList(
             ),
         ) {
             itemsIndexed(iptvList) { index, iptv ->
+                val favoriteItem = favoriteItems.getOrNull(index)
                 LeanbackPanelIptvItem(
                     modifier = if (index < favoriteListSize) {
                         Modifier.handleLeanbackKeyEvents(onUp = { onClose() })
                     } else Modifier,
                     iptvProvider = { iptv },
+                    sourceLabelProvider = { favoriteItem?.sourceName.orEmpty() },
                     currentProgrammeProvider = {
                         epgListProvider().firstForIptv(iptv)?.currentProgrammes()?.now
                     },
                     showProgrammeProgressProvider = { showProgrammeProgressProvider() },
-                    onIptvSelected = { onIptvSelected(iptv) },
+                    onIptvSelected = {
+                        if (favoriteItem != null) onFavoriteIptvSelected(favoriteItem)
+                    },
                     onIptvFavoriteToggle = {
                         key++
-                        onIptvFavoriteToggle(iptv)
+                        if (favoriteItem != null) onFavoriteIptvToggle(favoriteItem)
                     },
                     onShowEpg = {
                         currentShowEpgIptv = iptv
@@ -157,7 +165,9 @@ fun LeanbackPanelIptvFavoriteList(
 private fun LeanbackPanelIptvFavoriteListPreview() {
     LeanbackTheme {
         LeanbackPanelIptvFavoriteList(
-            iptvListProvider = { IptvList.EXAMPLE },
+            favoriteIptvListProvider = {
+                persistentListOf(FavoriteIptv(sourceId = "__default__", sourceName = "默认", iptv = Iptv.EXAMPLE))
+            },
         )
     }
 }

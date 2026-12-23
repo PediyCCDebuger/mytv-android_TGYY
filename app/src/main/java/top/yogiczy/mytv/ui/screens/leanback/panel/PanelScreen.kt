@@ -28,6 +28,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgList.Companion.currentProgrammes
+import top.yogiczy.mytv.data.entities.FavoriteIptv
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
@@ -55,11 +56,13 @@ fun LeanbackPanelScreen(
     videoPlayerMetadataProvider: () -> LeanbackVideoPlayer.Metadata = { LeanbackVideoPlayer.Metadata() },
     showProgrammeProgressProvider: () -> Boolean = { false },
     iptvFavoriteEnableProvider: () -> Boolean = { true },
-    iptvFavoriteListProvider: () -> ImmutableList<String> = { persistentListOf() },
+    favoriteIptvListProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     iptvFavoriteListVisibleProvider: () -> Boolean = { false },
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
     onIptvSelected: (Iptv) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onClose: () -> Unit = {},
     autoCloseState: PanelAutoCloseState = rememberPanelAutoCloseState(
         timeout = Constants.UI_SCREEN_AUTO_CLOSE_DELAY,
@@ -91,11 +94,13 @@ fun LeanbackPanelScreen(
             videoPlayerMetadataProvider = videoPlayerMetadataProvider,
             showProgrammeProgressProvider = showProgrammeProgressProvider,
             iptvFavoriteEnableProvider = iptvFavoriteEnableProvider,
-            iptvFavoriteListProvider = iptvFavoriteListProvider,
+            favoriteIptvListProvider = favoriteIptvListProvider,
             iptvFavoriteListVisibleProvider = iptvFavoriteListVisibleProvider,
             onIptvFavoriteListVisibleChange = onIptvFavoriteListVisibleChange,
             onIptvSelected = onIptvSelected,
+            onFavoriteIptvSelected = onFavoriteIptvSelected,
             onIptvFavoriteToggle = onIptvFavoriteToggle,
+            onFavoriteIptvToggle = onFavoriteIptvToggle,
             onUserAction = { autoCloseState.active() },
         )
     }
@@ -143,11 +148,13 @@ private fun LeanbackPanelScreenBottom(
     videoPlayerMetadataProvider: () -> LeanbackVideoPlayer.Metadata = { LeanbackVideoPlayer.Metadata() },
     showProgrammeProgressProvider: () -> Boolean = { false },
     iptvFavoriteEnableProvider: () -> Boolean = { true },
-    iptvFavoriteListProvider: () -> ImmutableList<String> = { persistentListOf() },
+    favoriteIptvListProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     iptvFavoriteListVisibleProvider: () -> Boolean = { false },
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
     onIptvSelected: (Iptv) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onUserAction: () -> Unit = {},
 ) {
     val childPadding = rememberLeanbackChildPadding()
@@ -178,11 +185,13 @@ private fun LeanbackPanelScreenBottom(
                 currentIptvProvider = currentIptvProvider,
                 showProgrammeProgressProvider = showProgrammeProgressProvider,
                 iptvFavoriteEnableProvider = iptvFavoriteEnableProvider,
-                iptvFavoriteListProvider = iptvFavoriteListProvider,
+                favoriteIptvListProvider = favoriteIptvListProvider,
                 iptvFavoriteListVisibleProvider = iptvFavoriteListVisibleProvider,
                 onIptvFavoriteListVisibleChange = onIptvFavoriteListVisibleChange,
                 onIptvSelected = onIptvSelected,
+                onFavoriteIptvSelected = onFavoriteIptvSelected,
                 onIptvFavoriteToggle = onIptvFavoriteToggle,
+                onFavoriteIptvToggle = onFavoriteIptvToggle,
                 onUserAction = onUserAction,
             )
         }
@@ -197,11 +206,13 @@ fun LeanbackPanelScreenBottomIptvList(
     currentIptvProvider: () -> Iptv = { Iptv() },
     showProgrammeProgressProvider: () -> Boolean = { false },
     iptvFavoriteEnableProvider: () -> Boolean = { true },
-    iptvFavoriteListProvider: () -> ImmutableList<String> = { persistentListOf() },
+    favoriteIptvListProvider: () -> ImmutableList<FavoriteIptv> = { persistentListOf() },
     iptvFavoriteListVisibleProvider: () -> Boolean = { false },
     onIptvFavoriteListVisibleChange: (Boolean) -> Unit = {},
     onIptvSelected: (Iptv) -> Unit = {},
+    onFavoriteIptvSelected: (FavoriteIptv) -> Unit = {},
     onIptvFavoriteToggle: (Iptv) -> Unit = {},
+    onFavoriteIptvToggle: (FavoriteIptv) -> Unit = {},
     onUserAction: () -> Unit = {},
 ) {
     val iptvFavoriteEnable = iptvFavoriteEnableProvider()
@@ -210,15 +221,12 @@ fun LeanbackPanelScreenBottomIptvList(
     Box(modifier = modifier.height(150.dp)) {
         if (favoriteListVisible)
             LeanbackPanelIptvFavoriteList(
-                iptvListProvider = {
-                    IptvList(iptvGroupListProvider().iptvList
-                        .filter { iptvFavoriteListProvider().contains(it.channelName) })
-                },
+                favoriteIptvListProvider = favoriteIptvListProvider,
                 epgListProvider = epgListProvider,
                 currentIptvProvider = currentIptvProvider,
                 showProgrammeProgressProvider = showProgrammeProgressProvider,
-                onIptvSelected = onIptvSelected,
-                onIptvFavoriteToggle = onIptvFavoriteToggle,
+                onFavoriteIptvSelected = onFavoriteIptvSelected,
+                onFavoriteIptvToggle = onFavoriteIptvToggle,
                 onClose = {
                     favoriteListVisible = false
                     onIptvFavoriteListVisibleChange(false)
@@ -236,10 +244,7 @@ fun LeanbackPanelScreenBottomIptvList(
                 onToFavorite = {
                     if (!iptvFavoriteEnable) return@LeanbackPanelIptvGroupList
 
-                    val favoriteList = iptvGroupListProvider().iptvList
-                        .filter { iptvFavoriteListProvider().contains(it.channelName) }
-
-                    if (favoriteList.isNotEmpty()) {
+                    if (favoriteIptvListProvider().isNotEmpty()) {
                         favoriteListVisible = true
                         onIptvFavoriteListVisibleChange(true)
                     } else {

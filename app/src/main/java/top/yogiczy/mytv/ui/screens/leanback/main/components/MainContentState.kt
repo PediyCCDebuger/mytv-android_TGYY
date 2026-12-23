@@ -299,6 +299,20 @@ class LeanbackMainContentState(
         changeCurrentIptv(first)
     }
 
+    /**
+     * 仅切换内存中的频道列表引用，不立即播放。
+     * 供「从收藏切到对应直播源」使用：先切列表，再 changeCurrentIptv 播放收藏项本身的地址，
+     * 避免先播新源第一个频道造成闪一下。
+     */
+    fun setGroupListWithoutPlaying(newGroupList: IptvGroupList) {
+        if (newGroupList.isEmpty()) return
+        usingFallback = false
+        defaultGroupListRef = null
+        _fallbackArmed = false
+        consecutiveFailures = 0
+        iptvGroupList = newGroupList
+    }
+
     /** 配置重载后同步频道列表引用；若当前频道已不在新列表中则回到第一个 */
     fun updateGroupList(newGroupList: IptvGroupList) {
         if (newGroupList.isEmpty()) return
