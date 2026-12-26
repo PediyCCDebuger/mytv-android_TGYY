@@ -40,10 +40,14 @@ class YspLiveService : Service() {
     override fun onCreate() {
         super.onCreate()
         try {
-            createNotificationChannel()
+            // NotificationChannel 为 Android 8.0（API 26）新增，低版本直接调用会抛
+            // NoClassDefFoundError；该错误属于 Error，不会被 Exception 捕获，必须按版本跳过。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                createNotificationChannel()
+            }
             startForeground(NOTIFICATION_ID, buildNotification("ysp-live 本地服务启动中…"))
-        } catch (e: Exception) {
-            // 通知渠道/前台服务创建失败（部分系统或权限受限）不应拖垮主应用
+        } catch (e: Throwable) {
+            // 通知渠道/前台服务创建失败（含低版本系统缺失类/方法的 Error）不应拖垮主应用
             Log.e(TAG, "前台服务/通知创建失败(非致命): ${e.message}", e)
         }
 

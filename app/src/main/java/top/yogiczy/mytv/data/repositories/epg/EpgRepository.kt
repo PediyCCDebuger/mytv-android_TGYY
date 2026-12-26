@@ -108,7 +108,11 @@ class EpgRepository(cacheKey: String = "") : FileCacheRepository("epg${cacheKey}
                             (channelName.isNotEmpty() && filteredKeys.contains(EpgList.epgMatchKey(channelName)))
                         ) {
                             channelNames[channelId] = channelName
-                            programmesMap.putIfAbsent(channelId, mutableListOf())
+                            // Map.putIfAbsent 是 Java 8 默认方法，Android API 24 才有，
+                            // 低版本会抛 NoSuchMethodError，改用 containsKey + put 等价实现。
+                            if (!programmesMap.containsKey(channelId)) {
+                                programmesMap[channelId] = mutableListOf()
+                            }
                         }
                     }
 
